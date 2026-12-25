@@ -1,0 +1,245 @@
+/// Single-colour marks as optical density.
+///
+/// Painting one colour over itself depends only on accumulated alpha, `1 - prod(1 - a)`. In the
+/// log domain that product is a sum, so a mark adds `-ln(1 - a)` to a 16-bit field with saturating
+/// adds, and [[resolve]] turns the field into pixels once. The result equals source-over blending
+/// of every mark, without a multiply per pixel and with a quarter of the memory traffic.
+///
+/// The field is `aw * ah` cells: the image plus a margin of `pad` on every side, so marks that
+/// touch the image never need clipping.
+namespace bchart.splat
+
+/// Field units per neper. The field saturates at 8 nepers, past the last visible alpha step.
+pub const UNIT: f32 = 4096.0
+const FULL: i16 = 32767
+
+/// Field increment for coverage `a` (0..=1) painted source-over.
+pub fn increment(a: f32) -> i16 {
+    if a >= 0.9997 { return FULL }
+    if a <= 0.0 { return 0 }
+    ((0.0 - (1.0 - a).ln()) * UNIT + 0.5).to_i16()
+}
+
+/// What a pixel painted at alpha `a` adds to the field. With `lighter`, alphas simply add up (a full
+/// one is an eighth of what the field can hold).
+@inline
+pub fn step(a: f32, lighter: bool) -> i16 { if lighter { (a * UNIT + 0.5).to_i16() } else { increment(a) } }
+
+/// Turns coverage bytes into increments for marks painted at `alpha`.
+pub fn increments(mask: [u8], alpha: f32, lighter: bool, mut out: [i16]) {
+    let n = std.num.min(mask.len(), out.len())
+    for i in 0..n {
+        out[i] = step(mask[i].to_f32() / 255.0 * alpha, lighter)
+    }
+}
+
+/// Sprites come in `PHASES * PHASES` sub-pixel positions.
+pub const PHASES: u64 = 4
+const KIND_BITS: u32 = 4
+const KIND_MASK: u32 = 15
+/// Cache tiles for binning: 256 x 32 cells are 16 KB.
+const TILE_X: u32 = 8
+const TILE_Y: u32 = 5
+/// Below this many marks the binning pass costs more than the cache misses it saves.
+const BIN_FROM: u64 = 30000
+
+/// Adds an 8 x 8 tile. Fixed-size windows let the compiler drop all but one check per row.
+@inline(always) @overflow(wrap)
+priv fn add_8(mut acc: [i16], aw: u64, at: u64, sprite: [i16], from: u64) {
+    let s: [i16] = sprite[from..from + 64]
+    let d = at
+    for v in 0u64..8 {
+        let row: simd<i16, 8> = std.simd.i16x8.load_slice(acc, d)
+        std.simd.i16x8.store_slice(std.simd.i16x8.sat_add(row, std.simd.i16x8.load_slice(s, v * 8)), mut acc, d)
+        d += aw
+    }
+}
+
+/// Adds a 16 x 16 tile.
+@inline(always) @overflow(wrap)
+priv fn add_16(mut acc: [i16], aw: u64, at: u64, sprite: [i16], from: u64) {
+    let s: [i16] = sprite[from..from + 256]
+    let d = at
+    for v in 0u64..16 {
+        let a: simd<i16, 16> = std.simd.i16x16.load_slice(acc, d)
+        std.simd.i16x16.store_slice(std.simd.i16x16.sat_add(a, std.simd.i16x16.load_slice(s, v * 16)), mut acc, d)
+        d += aw
+    }
+}
+
+@inline(always) @overflow(wrap)
+priv fn add_tile(mut acc: [i16], aw: u64, at: u64, sprite: [i16], from: u64, size: u64) {
+    if size == 8 {
+        add_8(mut acc, aw, at, sprite, from)
+    } else if size == 16 {
+        add_16(mut acc, aw, at, sprite, from)
+    } else {
+        let d = at
+        let s = from
+        for _ in 0..size {
+            let u: u64 = 0
+            while u < size {
+                let v = std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(acc, d + u), std.simd.i16x8.load_slice(sprite, s + u))
+                std.simd.i16x8.store_slice(v, mut acc, d + u)
+                u += 8
+            }
+            d += aw
+            s += size
+        }
+    }
+}
+
+/// Adds one sprite per point. `sprite` holds [[PHASES]] squared tiles of `size * size` increments,
+/// x phase fastest; `size` is a multiple of 8 and at most `pad`. Points whose sprite misses the
+/// image, and NaN, are skipped.
+@overflow(wrap)
+pub fn points(mut acc: [i16], aw: u64, ah: u64, pad: u64, xy: [f32], sprite: [i16], size: u64) {
+    let n = xy.len() / 2
+    let sq = size * size
+    let shift = pad.to_f32() - size.to_f32() / 2.0 + 0.5
+    let xmax = (aw - size).to_f32()
+    let ymax = (ah - size).to_f32()
+    let w32 = aw.to_u32()
+    let binned = n >= BIN_FROM
+    let across = (w32 >> TILE_X) + 1
+    let bins = (across * ((ah.to_u32() >> TILE_Y) + 1)).to_u64()
+    // Each mark packs into one word: its field offset, then its phase in the low bits.
+    let rec: Vec<u32> = Vec.filled(if binned { n } else { 0 }, 0)
+    let bin: Vec<u16> = Vec.filled(if binned { n } else { 0 }, 0)
+    let start: Vec<u32> = Vec.filled(if binned { bins + 1 } else { 0 }, 0)
+    let m: u64 = 0
+    for p in 0..n {
+        let fx = xy[p * 2] + shift
+        let fy = xy[p * 2 + 1] + shift
+        if fx >= 0.0 && fy >= 0.0 && fx < xmax && fy < ymax {
+            // Quarter-pixel units: whole pixels above, phase below.
+            let qx = (fx * 4.0).to_i32().to_u32()
+            let qy = (fy * 4.0).to_i32().to_u32()
+            let r = ((qy >> 2) * w32 + (qx >> 2)) << KIND_BITS | (qy & 3) << 2 | qx & 3
+            if binned {
+                let b = (qy >> 2 >> TILE_Y) * across + (qx >> 2 >> TILE_X)
+                rec[m] = r
+                bin[m] = b.to_u16()
+                start[b.to_u64() + 1] += 1
+                m += 1
+            } else {
+                add_tile(mut acc, aw, (r >> KIND_BITS).to_u64(), sprite, (r & KIND_MASK).to_u64() * sq, size)
+            }
+        }
+    }
+    if !binned { return }
+    for b in 0..bins { start[b + 1] += start[b] }
+    let sorted: Vec<u32> = Vec.filled(m, 0)
+    for i in 0..m {
+        let b = bin[i].to_u64()
+        sorted[start[b].to_u64()] = rec[i]
+        start[b] += 1
+    }
+    for r in sorted { add_tile(mut acc, aw, (r >> KIND_BITS).to_u64(), sprite, (r & KIND_MASK).to_u64() * sq, size) }
+}
+
+/// Paints rectangles `[x, y, width, height]` in one colour, `0xAABBGGRR` with straight alpha. `field`
+/// has room for `w * (h + 1)` cells. It holds how much the density changes from one row to the next,
+/// so a rectangle costs the same however tall it is.
+@overflow(wrap)
+pub fn rects(mut field: [i32], w: u64, h: u64, geom: [f32], color: u32, mut dst: [u32]) {
+    field.fill(0)
+    let alpha = (color >> 24).to_f32() / 255.0
+    // What a coverage of `i / 256` adds.
+    let table: Vec<i32> = Vec.with_capacity<i32>(257)
+    for i in 0u64..257 { table.push(increment(i.to_f32() / 256.0 * alpha).to_i32()) }
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    for i in 0..geom.len() / 4 {
+        let g = i * 4
+        let l = geom[g].min(geom[g] + geom[g + 2])
+        let r = geom[g].max(geom[g] + geom[g + 2])
+        let t = geom[g + 1].min(geom[g + 1] + geom[g + 3])
+        let b = geom[g + 1].max(geom[g + 1] + geom[g + 3])
+        // Also rejects NaN.
+        if !(l < r) || !(t < b) || !(l < fw) || !(t < fh) || !(r > 0.0) || !(b > 0.0) { continue }
+        l = l.max(0.0)
+        r = r.min(fw)
+        t = t.max(0.0)
+        b = b.min(fh)
+        let right = std.num.min(r.ceil().to_u64(), w)
+        let top = t.to_u64()
+        let bottom = std.num.min(b.ceil().to_u64(), h)
+        let single = bottom - top == 1
+        let ct = if single { b - t } else { top.to_f32() + 1.0 - t }
+        let cb = b - (bottom.to_f32() - 1.0)
+        for x in l.to_u64()..right {
+            let left = x.to_f32()
+            let cx = (r.min(left + 1.0) - l.max(left)) * 256.0
+            let first = table[std.num.min((cx * ct + 0.5).to_u64(), 256)]
+            field[top * w + x] += first
+            if single {
+                field[bottom * w + x] -= first
+            } else {
+                let full = table[std.num.min((cx + 0.5).to_u64(), 256)]
+                let last = table[std.num.min((cx * cb + 0.5).to_u64(), 256)]
+                field[(top + 1) * w + x] += full - first
+                field[(bottom - 1) * w + x] += last - full
+                field[bottom * w + x] -= last
+            }
+        }
+    }
+    let lut = palette(color, false)
+    let run: Vec<i32> = Vec.filled(w, 0)
+    for y in 0..h {
+        let o = y * w
+        for x in 0..w {
+            let v = run[x] + field[o + x]
+            run[x] = v
+            dst[o + x] = if v == 0 { 0 } else if v < 0 || v > 32767 { lut[4095] } else { lut[(v >> 3).to_u64()] }
+        }
+    }
+}
+
+/// 4096 output words, indexed by density / 8.
+priv fn palette(rgb: u32, lighter: bool) -> Vec<u32> {
+    let lut: Vec<u32> = Vec.with_capacity<u32>(4096)
+    for i in 0u64..4096 {
+        let d = (i.to_f32() + 0.5) * 8.0 / UNIT
+        if lighter {
+            let px: u32 = (d.min(1.0) * 255.0 + 0.5).to_u32() << 24
+            for s in [0u32, 8, 16] {
+                px = px | (((rgb >> s & 255).to_f32() * d.max(1.0)).min(255.0) + 0.5).to_u32() << s
+            }
+            lut.push(px)
+        } else {
+            lut.push(rgb & 0x00ffffff | ((1.0 - (-d).exp()) * 255.0 + 0.5).to_u32() << 24)
+        }
+    }
+    lut[0] = 0
+    lut[4095] = lut[4095] | 0xff000000
+    lut
+}
+
+/// Paints the field: every pixel gets `rgb` (`0x00BBGGRR`) with the alpha its density stands for.
+/// Output is straight alpha, ready for `putImageData`. With `lighter`, density past one full mark
+/// keeps brightening: opaque from there on, with channels of `min(255, channel * density)`.
+@overflow(wrap)
+pub fn resolve(acc: [i16], aw: u64, pad: u64, rgb: u32, lighter: bool, w: u64, h: u64, mut dst: [u32]) {
+    let zero: simd<i16, 8> = std.simd.i16x8.splat(0)
+    let lut = palette(rgb, lighter)
+    for y in 0..h {
+        let a = (y + pad) * aw + pad
+        let o = y * w
+        let x: u64 = 0
+        while x < w {
+            if x + 8 <= w && std.simd.boolx8.all(std.simd.i16x8.load_slice(acc, a + x) == zero) {
+                std.simd.u32x4.store_slice(std.simd.u32x4.splat(0), mut dst, o + x)
+                std.simd.u32x4.store_slice(std.simd.u32x4.splat(0), mut dst, o + x + 4)
+                x += 8
+                continue
+            }
+            let end = std.num.min(x + 8, w)
+            while x < end {
+                let v = acc[a + x].to_u32()
+                dst[o + x] = if v == 0 { 0 } else { lut[(v >> 3 & 4095).to_u64()] }
+                x += 1
+            }
+        }
+    }
+}

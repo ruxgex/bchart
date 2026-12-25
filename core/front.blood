@@ -1,0 +1,489 @@
+/// Paints marks from front to back: the last one goes first, and pixels that nothing can change any
+/// more are skipped, however many marks lie behind them. Images hold premultiplied RGBA8 words,
+/// `0xAABBGGRR`, and have to be empty at the start.
+namespace bchart.front
+
+const LOW: u32 = 0x00ff00ff
+const HALF: u32 = 0x00800080
+const ALL: u32 = 0xffffffff
+/// Columns on either side of the image, which count as finished. No sprite is wider than this.
+const MARGIN: u64 = 128
+
+/// One bit for each finished pixel, in rows of `across` whole words. `shut` counts for every tile of
+/// one word and [[TILE]] rows how many of its rows are finished.
+struct Done { bits: Vec<u32>, shut: Vec<u8>, across: u64 }
+const TILE: u64 = 16
+
+priv fn nothing_done(w: u64, h: u64) -> Done {
+    let across = (w + MARGIN * 2) / 32 + 2
+    let down = (h + TILE - 1) / TILE
+    let bits: Vec<u32> = Vec.filled(across * h, 0)
+    // Rows below the image are finished, too.
+    let shut: Vec<u8> = Vec.filled(across * down, 0)
+    for i in 0..across { if h > 0 { shut[(down - 1) * across + i] = (down * TILE - h).to_u8() } }
+    let end = w + MARGIN
+    for y in 0..h {
+        let row = y * across
+        let tiles = y / TILE * across
+        for i in 0..across {
+            let word: u32 = if i < MARGIN / 32 || i > end / 32 { ALL } else if i == end / 32 { ALL << (end & 31).to_u32() } else { 0 }
+            bits[row + i] = word
+            if word == ALL { shut[tiles + i] += 1 }
+        }
+    }
+    Done { bits: bits, shut: shut, across: across }
+}
+
+/// Marks the pixels in `more` as finished, in word `i` of row `y`.
+@inline(always) @overflow(wrap)
+priv fn finish(mut done: Done, y: u64, i: u64, more: u32) {
+    let at = y * done.across + i
+    let old = done.bits[at]
+    let new = old | more
+    if new == old { return }
+    done.bits[at] = new
+    if new == ALL { done.shut[y / TILE * done.across + i] += 1 }
+}
+
+/// Whether nothing in a box of the image can change any more; `x0` and `x1` include the margin.
+@inline(always) @overflow(wrap)
+priv fn is_shut(done: Done, x0: u64, x1: u64, y0: u64, y1: u64) -> bool {
+    for t in y0 / TILE..(y1 - 1) / TILE + 1 {
+        for i in x0 >> 5..((x1 - 1) >> 5) + 1 { if done.shut[t * done.across + i].to_u64() != TILE { return false } }
+    }
+    true
+}
+
+/// How much of what lies behind shows through alpha `a`, of 256.
+@inline(always) @overflow(wrap)
+priv fn gap(a: u32) -> u32 {
+    let rest = 255 - a
+    rest + (rest >> 7)
+}
+
+/// The smallest pixel word that marks no stronger than `alpha` can no longer change.
+priv fn limit(alpha: u32) -> u32 {
+    let a: u32 = 255
+    while a > 0 && alpha * gap(a - 1) < 128 { a -= 1 }
+    a << 24
+}
+
+/// The highest alpha among colours.
+priv fn strongest(colors: [u32]) -> u32 {
+    let top: simd<u32, 4> = std.simd.u32x4.splat(0)
+    let i: u64 = 0
+    while i + 4 <= colors.len() {
+        top = std.simd.u32x4.max(top, std.simd.u32x4.load_slice(colors, i))
+        i += 4
+    }
+    let out = std.simd.u32x4.reduce_max(top)
+    while i < colors.len() {
+        out = std.num.max(out, colors[i])
+        i += 1
+    }
+    out >> 24
+}
+
+/// Pixel `d` with `s` behind it.
+@inline(always) @overflow(wrap)
+priv fn behind1(d: u32, s: u32) -> u32 {
+    let k = gap(d >> 24)
+    d + ((((s & LOW) * k + HALF >> 8) & LOW) | (((s >> 8 & LOW) * k + HALF) & ~LOW))
+}
+
+/// Four pixels with `s` behind them.
+@inline(always) @overflow(wrap)
+priv fn behind4(d: simd<u32, 4>, s: simd<u32, 4>) -> simd<u32, 4> {
+    let m: simd<u32, 4> = std.simd.u32x4.splat(LOW)
+    let half: simd<u32, 4> = std.simd.u32x4.splat(HALF)
+    let e: simd<u32, 4> = std.simd.u32x4.splat(8)
+    let rest = std.simd.u32x4.splat(255) - (d >> std.simd.u32x4.splat(24))
+    let k = rest + (rest >> std.simd.u32x4.splat(7))
+    d + ((((s & m) * k + half >> e) & m) | (((s >> e & m) * k + half) & ~m))
+}
+
+/// `c` at a coverage of `k / 256`.
+@inline(always) @overflow(wrap)
+priv fn part(c: u32, k: u32) -> u32 { (((c & LOW) * k >> 8) & LOW) | ((c >> 8 & LOW) * k & ~LOW) }
+
+/// Puts one pixel behind what is there.
+@inline(always) @overflow(wrap)
+priv fn dot(mut dst: [u32], mut done: Done, w: u64, x: u64, y: u64, c: u32, full: u32) {
+    let i = (x + MARGIN) >> 5
+    let bit = 1u32 << ((x + MARGIN) & 31).to_u32()
+    if done.bits[y * done.across + i] & bit != 0 { return }
+    let r = behind1(dst[y * w + x], c)
+    dst[y * w + x] = r
+    if r >= full { finish(mut done, y, i, bit) }
+}
+
+/// Four pixels of `c`, each at a coverage of its own, of 256.
+@inline(always) @overflow(wrap)
+priv fn part4(c: simd<u32, 4>, k: simd<u32, 4>) -> simd<u32, 4> {
+    let m: simd<u32, 4> = std.simd.u32x4.splat(LOW)
+    let e: simd<u32, 4> = std.simd.u32x4.splat(8)
+    (((c & m) * k >> e) & m) | ((c >> e & m) * k & ~m)
+}
+
+/// Which of 32 pixels are finished, from `first` on, which includes the margin.
+@inline(always) @overflow(wrap)
+priv fn window(done: Done, y: u64, first: u64) -> u32 {
+    let at = y * done.across + (first >> 5)
+    ((done.bits[at].to_u64() | done.bits[at + 1].to_u64() << 32) >> (first & 31)).to_u32()
+}
+
+/// Marks pixels as finished: the bits of `got`, from `first` on.
+@inline(always) @overflow(wrap)
+priv fn finish_window(mut done: Done, y: u64, first: u64, got: u32) {
+    if got == 0 { return }
+    let g = got.to_u64() << (first & 31)
+    finish(mut done, y, first >> 5, g.to_u32())
+    finish(mut done, y, (first >> 5) + 1, (g >> 32).to_u32())
+}
+
+/// The bits of `from..to` that lie in the word `from` lies in.
+@inline(always) @overflow(wrap)
+priv fn piece(from: u64, to: u64) -> u32 { (ALL << (from & 31).to_u32()) & (ALL >> (31 - ((to - 1) & 31)).to_u32()) }
+
+/// Whether pixels `from..to` of a row have any that is not finished.
+@inline @overflow(wrap)
+priv fn is_open(done: Done, y: u64, from: u64, to: u64) -> bool {
+    let row = y * done.across
+    let a = from + MARGIN
+    let b = to + MARGIN
+    while a < b {
+        let stop = std.num.min(b, (a | 31) + 1)
+        if piece(a, stop) & ~done.bits[row + (a >> 5)] != 0 { return true }
+        a = stop
+    }
+    false
+}
+
+/// Puts colour `c` behind pixels `from..to` of a row.
+@inline @overflow(wrap)
+priv fn run(mut dst: [u32], mut done: Done, w: u64, y: u64, from: u64, to: u64, c: u32, full: u32) {
+    let v: simd<u32, 4> = std.simd.u32x4.splat(c)
+    let limits: simd<u32, 4> = std.simd.u32x4.splat(full)
+    let none: simd<u32, 4> = std.simd.u32x4.splat(0)
+    let solid = c >= 0xff000000
+    let a = from + MARGIN
+    let b = to + MARGIN
+    while a < b {
+        let stop = std.num.min(b, (a | 31) + 1)
+        let rest = piece(a, stop) & ~done.bits[y * done.across + (a >> 5)]
+        let at = y * w + (a >> 5 << 5) - MARGIN
+        let got: u32 = 0
+        let q: u32 = 0
+        while rest != 0 {
+            let few = rest & 15
+            if few == 15 {
+                let d = std.simd.u32x4.load_slice(dst, at)
+                let r = if std.simd.boolx4.any(d != none) { behind4(d, v) } else { v }
+                std.simd.u32x4.store_slice(r, mut dst, at)
+                got |= if solid { 15 << q } else { std.simd.boolx4.bitmask(r >= limits) << q }
+            } else if few != 0 {
+                for l in 0u32..4 {
+                    if few >> l & 1 != 0 {
+                        let r = behind1(dst[at + l.to_u64()], c)
+                        dst[at + l.to_u64()] = r
+                        if r >= full { got |= 1u32 << (q + l) }
+                    }
+                }
+            }
+            rest = rest >> 4
+            at += 4
+            q += 4
+        }
+        if got != 0 { finish(mut done, y, a >> 5, got) }
+        a = stop
+    }
+}
+
+/// Paints a sprite at every point. `need` tells for every row of every tile, in words of 32 pixels,
+/// where the sprite is not empty; `quad(p, at)` gives four pixels of what point `p` looks like.
+@inline(always) @overflow(wrap)
+priv fn sprites(
+    mut dst: [u32], w: u64, h: u64, xy: [f32], n: u64, need: [u32], size: u64, phases: u64, full: u32,
+    quad: (u64, u64) -> simd<u32, 4>,
+) {
+    let done = nothing_done(w, h)
+    let limits: simd<u32, 4> = std.simd.u32x4.splat(full)
+    let ph = phases.to_f32()
+    let half = size.to_f32() / 2.0 - 0.5
+    let sq = size * size
+    let words = (size + 31) / 32
+    let wi = w.to_i64()
+    let hi = h.to_i64()
+    let si = size.to_i64()
+    for i in 0..n {
+        let p = n - 1 - i
+        let fx = xy[p * 2] - half
+        let fy = xy[p * 2 + 1] - half
+        if !(fx > -4096.0 && fx < 65536.0 && fy > -4096.0 && fy < 65536.0) { continue }
+        let left = fx.floor()
+        let top = fy.floor()
+        let x0 = left.to_i64()
+        let y0 = top.to_i64()
+        if x0 >= wi || y0 >= hi || x0 + si <= 0 || y0 + si <= 0 { continue }
+        let tile = ((fy - top) * ph).to_u64() * phases + ((fx - left) * ph).to_u64()
+        let inside = x0 >= 0 && x0 + si <= wi
+        let first = (x0 + MARGIN.to_i64()).to_u64()
+        let v0 = std.num.max(0 - y0, 0).to_u64()
+        let v1 = std.num.min(hi - y0, si).to_u64()
+        if is_shut(done, first, first + size, (y0 + v0.to_i64()).to_u64(), (y0 + v1.to_i64()).to_u64()) { continue }
+        for v in v0..v1 {
+            let y = (y0 + v.to_i64()).to_u64()
+            for b in 0..words {
+                let rest = need[(tile * size + v) * words + b] & ~window(done, y, first + b * 32)
+                if rest == 0 { continue }
+                let from = tile * sq + v * size + b * 32
+                let to = y.to_i64() * wi + x0 + b.to_i64() * 32
+                let got: u32 = 0
+                let q: u32 = 0
+                while rest != 0 {
+                    if rest & 15 != 0 {
+                        let s = quad(p, from + q.to_u64())
+                        if inside {
+                            let d = to.to_u64() + q.to_u64()
+                            let r = behind4(std.simd.u32x4.load_slice(dst, d), s)
+                            std.simd.u32x4.store_slice(r, mut dst, d)
+                            got |= std.simd.boolx4.bitmask(r >= limits) << q
+                        } else {
+                            let each = std.simd.u32x4.to_array(s)
+                            for l in 0u32..4 {
+                                if rest >> l & 1 != 0 {
+                                    let d = (to + (q + l).to_i64()).to_u64()
+                                    let r = behind1(dst[d], each[l.to_u64()])
+                                    dst[d] = r
+                                    if r >= full { got |= 1u32 << (q + l) }
+                                }
+                            }
+                        }
+                    }
+                    rest = rest >> 4
+                    q += 4
+                }
+                finish_window(mut done, y, first + b * 32, got)
+            }
+        }
+    }
+}
+
+/// Where the tiles of a sprite are not empty: a word for 32 pixels of a row.
+priv fn needs(tiles: u64, size: u64, filled: (u64) -> bool) -> Vec<u32> {
+    let words = (size + 31) / 32
+    let out: Vec<u32> = Vec.filled(tiles * size * words, 0)
+    for row in 0..tiles * size {
+        for u in 0..size {
+            if filled(row * size + u) { out[row * words + u / 32] |= 1u32 << (u & 31).to_u32() }
+        }
+    }
+    out
+}
+
+/// Premultiplied sprites centred on each point. `sprite` holds `phases * phases` tiles of `size *
+/// size` pixels, x phase fastest; `size` is a multiple of 4 and at most 128. Points outside the
+/// image, and NaN, are skipped.
+pub fn stamp(mut dst: [u32], w: u64, h: u64, xy: [f32], sprite: [u32], size: u64, phases: u64) {
+    let need = needs(phases * phases, size) { i => sprite[i] != 0 }
+    sprites(mut dst, w, h, xy, xy.len() / 2, need, size, phases, limit(strongest(sprite))) { _, at =>
+        std.simd.u32x4.load_slice(sprite, at)
+    }
+}
+
+/// [[stamp]] with a colour of its own for each point: the sprite is a coverage mask, `colors` are
+/// premultiplied.
+@overflow(wrap)
+pub fn stamp_tinted(
+    mut dst: [u32], w: u64, h: u64, xy: [f32], colors: [u32], mask: [u8], size: u64, phases: u64,
+) {
+    let need = needs(phases * phases, size) { i => mask[i] != 0 }
+    // Coverage of 256, four pixels at a time.
+    let cover: Vec<u32> = Vec.filled(mask.len(), 0)
+    for i in 0..mask.len() { cover[i] = mask[i].to_u32() + (mask[i].to_u32() >> 7) }
+    let n = std.num.min(xy.len() / 2, colors.len())
+    sprites(mut dst, w, h, xy, n, need, size, phases, limit(strongest(colors))) { p, at =>
+        part4(std.simd.u32x4.splat(colors[p]), std.simd.u32x4.load_slice(cover, at))
+    }
+}
+
+/// Discs of varying radius: `xyr` holds `[x, y, radius]` per item. `colors` holds one colour per
+/// item, or a single one for all.
+@overflow(wrap)
+pub fn discs(mut dst: [u32], w: u64, h: u64, xyr: [f32], colors: [u32]) {
+    let n = xyr.len() / 3
+    if colors.len() == 0 { return }
+    let each = colors.len() >= n
+    let full = limit(strongest(colors))
+    let done = nothing_done(w, h)
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    for j in 0..n {
+        let i = n - 1 - j
+        let cx = xyr[i * 3]
+        let cy = xyr[i * 3 + 1]
+        let r = xyr[i * 3 + 2]
+        let c = if each { colors[i] } else { colors[0] }
+        let reach = r + 0.5
+        if !(r > 0.0) || !(cx + reach > 0.0) || !(cy + reach > 0.0) || !(cx - reach < fw) || !(cy - reach < fh) { continue }
+        let y0 = (cy - reach).max(0.0).to_u64()
+        let y1 = std.num.min((cy + reach).ceil().to_u64(), h)
+        let left = (cx - reach).max(0.0).to_u64()
+        let right = std.num.min((cx + reach).ceil().to_u64(), w)
+        if is_shut(done, left + MARGIN, right + MARGIN, y0, y1) { continue }
+        if r <= SMALL && cx >= reach && left + (right - left + 3) / 4 * 4 <= w {
+            small_disc(mut dst, mut done, w, left, right, y0, y1, cx, cy, r, c, full)
+            continue
+        }
+        let large = r > SMALL
+        for y in y0..y1 {
+            if large && !is_open(done, y, left, right) { continue }
+            let dy = y.to_f32() + 0.5 - cy
+            let oo = reach * reach - dy * dy
+            if oo <= 0.0 { continue }
+            let ho = oo.sqrt()
+            let ri = r - 0.5
+            let ii = ri * ri - dy * dy
+            let hi = if ri > 0.0 && ii > 0.0 { ii.sqrt() } else { -1.0 }
+            let x0 = (cx - ho).max(0.0).to_u64()
+            let x1 = std.num.min((cx + ho).ceil().max(0.0).to_u64(), w)
+            // The run of fully covered pixels, then the antialiased rims either side.
+            let s0 = if hi < 0.0 { x1 } else { std.num.min(std.num.max((cx - hi + 0.5).max(0.0).ceil().to_u64(), x0), x1) }
+            let s1 = if hi < 0.0 { x1 } else { std.num.max(std.num.min((cx + hi + 0.5).max(0.0).to_u64(), x1), s0) }
+            for x in x0..s0 { rim(mut dst, mut done, w, x, y, x.to_f32() + 0.5 - cx, dy, r, c, full) }
+            if s1 > s0 { run(mut dst, mut done, w, y, s0, s1, c, full) }
+            for x in s1..x1 { rim(mut dst, mut done, w, x, y, x.to_f32() + 0.5 - cx, dy, r, c, full) }
+        }
+    }
+}
+
+/// Small whole numbers, rounded: adding 2^23 leaves them in the low bits. Unlike a conversion this is
+/// a single vector operation.
+@inline(always) @overflow(wrap)
+priv fn rounded(v: simd<f32, 4>) -> simd<u32, 4> {
+    let xs: [f32; 4] = std.simd.f32x4.to_array(v + std.simd.f32x4.splat(8388608.0))
+    let bits: simd<u32, 4> = std.simd.u32x4.from_array([xs[0].to_bits(), xs[1].to_bits(), xs[2].to_bits(), xs[3].to_bits()])
+    bits - std.simd.u32x4.splat(0x4b000000)
+}
+
+/// Up to this radius the coverage of all pixels is computed, four at a time.
+const SMALL: f32 = 14.0
+
+@inline(always) @overflow(wrap)
+priv fn small_disc(
+    mut dst: [u32], mut done: Done, w: u64, left: u64, right: u64, y0: u64, y1: u64, cx: f32, cy: f32, r: f32, c: u32, full: u32,
+) {
+    let v: simd<u32, 4> = std.simd.u32x4.splat(c)
+    let limits: simd<u32, 4> = std.simd.u32x4.splat(full)
+    let none: simd<u32, 4> = std.simd.u32x4.splat(0)
+    let start = left.to_f32() + 0.5 - cx
+    let dx0: simd<f32, 4> = std.simd.f32x4.from_array([start, start + 1.0, start + 2.0, start + 3.0])
+    let step: simd<f32, 4> = std.simd.f32x4.splat(4.0)
+    let edge: simd<f32, 4> = std.simd.f32x4.splat(r + 0.5)
+    let one: simd<f32, 4> = std.simd.f32x4.splat(1.0)
+    let zero: simd<f32, 4> = std.simd.f32x4.splat(0.0)
+    let scale: simd<f32, 4> = std.simd.f32x4.splat(256.0)
+    let quads = ((right - left + 3) / 4).to_u32()
+    for y in y0..y1 {
+        let have = window(done, y, left + MARGIN)
+        let dy = y.to_f32() + 0.5 - cy
+        let up: simd<f32, 4> = std.simd.f32x4.splat(dy * dy)
+        let dx = dx0
+        let at = y * w + left
+        let got: u32 = 0
+        for q in 0..quads {
+            if have >> q * 4 & 15 != 15 {
+                let far = std.simd.f32x4.sqrt(dx * dx + up)
+                let k = rounded(std.simd.f32x4.min(std.simd.f32x4.max(edge - far, zero), one) * scale)
+                if std.simd.boolx4.any(k != none) {
+                    let o = behind4(std.simd.u32x4.load_slice(dst, at), part4(v, k))
+                    std.simd.u32x4.store_slice(o, mut dst, at)
+                    got |= std.simd.boolx4.bitmask(o >= limits) << q * 4
+                }
+            }
+            dx = dx + step
+            at += 4
+        }
+        finish_window(mut done, y, left + MARGIN, got)
+    }
+}
+
+@inline(always)
+priv fn rim(mut dst: [u32], mut done: Done, w: u64, x: u64, y: u64, dx: f32, dy: f32, r: f32, c: u32, full: u32) {
+    let cov = (r - (dx * dx + dy * dy).sqrt() + 0.5).max(0.0).min(1.0)
+    if cov > 0.004 { dot(mut dst, mut done, w, x, y, part(c, (cov * 256.0).to_u32()), full) }
+}
+
+/// Rectangles `[x, y, width, height]` per item with exact edge coverage. `colors` holds one colour
+/// per item, or a single one for all. Widths and heights may be negative.
+pub fn rects(mut dst: [u32], w: u64, h: u64, geom: [f32], colors: [u32]) {
+    let n = geom.len() / 4
+    if colors.len() == 0 { return }
+    let wide: f32 = 0.0
+    let tall: f32 = 0.0
+    for i in 0..n {
+        let a = geom[i * 4 + 2].abs()
+        let b = geom[i * 4 + 3].abs()
+        if a < 1.0e6 { wide += a }
+        if b < 1.0e6 { tall += b }
+    }
+    if tall <= wide + (w * h).to_f32() / 4.0 {
+        lay(mut dst, w, h, geom, colors, 0)
+        return
+    }
+    // Memory runs along rows: many tall bars are painted lying down.
+    let flat: Vec<u32> = Vec.filled(w * h, 0)
+    lay(mut flat, h, w, geom, colors, 1)
+    let y0: u64 = 0
+    while y0 < h {
+        let y1 = std.num.min(y0 + 16, h)
+        for x in 0..w {
+            for y in y0..y1 { dst[y * w + x] = flat[x * h + y] }
+        }
+        y0 = y1
+    }
+}
+
+/// Paints the rectangles row by row; `turn` 1 swaps x and y.
+priv fn lay(mut dst: [u32], w: u64, h: u64, geom: [f32], colors: [u32], turn: u64) {
+    let n = geom.len() / 4
+    let each = colors.len() >= n
+    let full = limit(strongest(colors))
+    let done = nothing_done(w, h)
+    let fw = w.to_f32()
+    let fh = h.to_f32()
+    for j in 0..n {
+        let i = n - 1 - j
+        let x = geom[i * 4 + turn]
+        let y = geom[i * 4 + 1 - turn]
+        let rw = geom[i * 4 + 2 + turn]
+        let rh = geom[i * 4 + 3 - turn]
+        let c = if each { colors[i] } else { colors[0] }
+        // Rejects NaN, which `max` and `min` below would silently replace.
+        if !(rw != 0.0) || !(rh != 0.0) || c >> 24 == 0 { continue }
+        if (x + rw) - (x + rw) != 0.0 || (y + rh) - (y + rh) != 0.0 { continue }
+        let l = x.min(x + rw).max(0.0)
+        let r = x.max(x + rw).min(fw)
+        let t = y.min(y + rh).max(0.0)
+        let b = y.max(y + rh).min(fh)
+        if !(l < r) || !(t < b) { continue }
+        let il = l.to_u64()
+        let it = t.to_u64()
+        let ir = std.num.min(r.ceil().to_u64(), w)
+        let ib = std.num.min(b.ceil().to_u64(), h)
+        // Coverage of the first and last column, and the solid columns between them.
+        let one = ir - il == 1
+        let cl = if one { r - l } else { il.to_f32() + 1.0 - l }
+        let cr = if one { 1.0 } else { r - (ir.to_f32() - 1.0) }
+        let sl = if cl >= 0.998 { il } else { il + 1 }
+        let sr = if cr >= 0.998 { ir } else { ir - 1 }
+        let low = ib - 1
+        for row in it..ib {
+            let cy = if it == low { b - t } else if row == it { it.to_f32() + 1.0 - t } else if row == low { b - low.to_f32() } else { 1.0 }
+            let here = if cy >= 0.998 { c } else { part(c, (cy * 256.0).to_u32()) }
+            if sl > il { dot(mut dst, mut done, w, il, row, part(here, (cl * 256.0).to_u32()), full) }
+            if sr > sl { run(mut dst, mut done, w, row, sl, sr, here, full) }
+            if sr < ir { dot(mut dst, mut done, w, ir - 1, row, part(here, (cr * 256.0).to_u32()), full) }
+        }
+    }
+}

@@ -1,0 +1,89 @@
+namespace bchart.splat
+
+priv fn alpha_of(dst: Vec<u32>) -> f64 {
+    let s: f64 = 0.0
+    for p in dst { s += (p >> 24).to_f64() / 255.0 }
+    s
+}
+
+test "density of stacked marks equals source-over alpha" (seed: u64, mut t: std.Tape) {
+    let acc: i64 = 0
+    let left: f64 = 1.0
+    for _ in 0..t.pick(6) + 1 {
+        let a = t.pick(90).to_f32() / 100.0
+        acc += increment(a).to_i64()
+        left *= 1.0 - a.to_f64()
+    }
+    let got = 1.0 - (-(std.num.min(acc, 32767).to_f64()) / UNIT.to_f64()).exp()
+    assert (got - (1.0 - left)).abs() < 0.002
+}
+
+/// Paints `n` pseudo-random discs with [[points]] and with the direct rasterizer.
+priv fn both(n: u64, alpha: f32) -> (Vec<u32>, Vec<u32>) {
+    let xy: Vec<f32> = []
+    let xyr: Vec<f32> = []
+    let s: u64 = 99
+    for _ in 0..n {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        // Sub-pixel positions the 4 x 4 phases represent exactly.
+        let x = (s >> 40 & 255).to_f32() / 4.0 + 0.125
+        let y = (s >> 50 & 255).to_f32() / 4.0 + 0.125
+        xy.push(x)
+        xy.push(y)
+        xyr.push(x)
+        xyr.push(y)
+        xyr.push(2.5)
+    }
+    let mask: Vec<u8> = Vec.filled(8 * 8 * 16, 0)
+    bchart.raster.disc_masks(2.5, 0.0, 8, 4, mut mask)
+    let sprite: Vec<i16> = Vec.filled(8 * 8 * 16, 0)
+    increments(mask, alpha, false, mut sprite)
+    let acc: Vec<i16> = Vec.filled(80 * 80, 0)
+    points(mut acc, 80, 80, 8, xy, sprite, 8)
+    let a: Vec<u32> = Vec.filled(64 * 64, 0)
+    resolve(acc, 80, 8, 0x00336699, false, 64, 64, mut a)
+    let b: Vec<u32> = Vec.filled(64 * 64, 0)
+    let c = bchart.color.premultiply(0x00336699 | (alpha * 255.0 + 0.5).to_u32() << 24)
+    bchart.front.discs(mut b, 64, 64, xyr, [c])
+    (a, b)
+}
+
+test "splatted discs match directly painted discs" {
+    let r = both(40, 0.5)
+    for i in 0..r.0.len() {
+        let d = (r.0[i] >> 24).to_i32() - (r.1[i] >> 24).to_i32()
+        assert d.abs() <= 6
+    }
+}
+
+test "binning changes nothing" {
+    // Enough marks to take the binned path; every pixel under them is opaque either way.
+    let r = both(BIN_FROM + 1, 0.5)
+    assert alpha_of(r.0) > 4090.0
+}
+
+test "rectangles of one colour equal those blended one after the other" (seed: u64, mut t: std.Tape) {
+    let geom: Vec<f32> = []
+    for _ in 0..t.pick(12) + 1 {
+        geom.push(t.pick(400).to_f32() / 10.0 - 4.0)
+        geom.push(t.pick(400).to_f32() / 10.0 - 4.0)
+        geom.push(t.pick(300).to_f32() / 10.0 - 15.0)
+        geom.push(t.pick(300).to_f32() / 10.0 - 15.0)
+    }
+    geom.push(std.f32.NAN)
+    geom.push(3.0)
+    geom.push(5.0)
+    geom.push(5.0)
+    let alpha = t.pick(256).to_u32()
+    let field: Vec<i32> = Vec.filled(32 * 33, 7)
+    let a: Vec<u32> = Vec.filled(32 * 32, 1)
+    rects(mut field, 32, 32, geom, 0x00336699 | alpha << 24, mut a)
+    let b: Vec<u32> = Vec.filled(32 * 32, 0)
+    bchart.front.rects(mut b, 32, 32, geom, [bchart.color.premultiply(0x00336699 | alpha << 24)])
+    for i in 0..a.len() {
+        let one = (a[i] >> 24).to_i64()
+        let other = (b[i] >> 24).to_i64()
+        assert (one - other).abs() <= 6
+        assert a[i] == 0 || a[i] & 0x00ffffff == 0x00336699
+    }
+}

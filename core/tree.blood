@@ -1,0 +1,165 @@
+/// Tidy tree layout (Buchheim, Jünger and Leipert's linear-time Reingold–Tilford), over the same
+/// breadth-first numbering as [[bchart.treemap]].
+namespace bchart.tree
+
+const NONE: u32 = 0xffffffff
+
+struct Walk {
+    parent: Vec<u32>
+    ancestor: Vec<u32>
+    default: Vec<u32>
+    thread: Vec<u32>
+    prelim: Vec<f64>
+    modifier: Vec<f64>
+    change: Vec<f64>
+    shift: Vec<f64>
+    depth: Vec<f64>
+}
+
+priv fn next_right(w: Walk, first: [u32], count: [u32], v: u32) -> u32 {
+    let i = v.to_u64()
+    if count[i] > 0 { first[i] + count[i] - 1 } else { w.thread[i] }
+}
+
+priv fn next_left(w: Walk, first: [u32], count: [u32], v: u32) -> u32 {
+    let i = v.to_u64()
+    if count[i] > 0 { first[i] } else { w.thread[i] }
+}
+
+/// Siblings sit 1 apart and cousins 2; a radial tree divides that by the level, counted from 1.
+priv fn separation(w: Walk, a: u32, b: u32, radial: bool) -> f64 {
+    let base: f64 = if w.parent[a.to_u64()] == w.parent[b.to_u64()] { 1.0 } else { 2.0 }
+    if radial { base / (w.depth[a.to_u64()] + 1.0) } else { base }
+}
+
+/// Pushes the subtree of `v` clear of every subtree to its left.
+priv fn apportion(mut w: Walk, first: [u32], count: [u32], v: u32, left: u32, ancestor: u32, radial: bool) -> u32 {
+    let result = ancestor
+    let out_right = v
+    let in_right = v
+    let out_left = first[w.parent[v.to_u64()].to_u64()]
+    let in_left = left
+    let s_or = w.modifier[v.to_u64()]
+    let s_ir = s_or
+    let s_ol = w.modifier[out_left.to_u64()]
+    let s_il = w.modifier[in_left.to_u64()]
+    in_left = next_right(w, first, count, in_left)
+    in_right = next_left(w, first, count, in_right)
+    while in_left != NONE && in_right != NONE {
+        out_right = next_right(w, first, count, out_right)
+        out_left = next_left(w, first, count, out_left)
+        w.ancestor[out_right.to_u64()] = v
+        let il = in_left.to_u64()
+        let ir = in_right.to_u64()
+        let push = w.prelim[il] + s_il - w.prelim[ir] - s_ir + separation(w, in_left, in_right, radial)
+        if push > 0.0 {
+            let a = w.ancestor[il]
+            let from = if w.parent[a.to_u64()] == w.parent[v.to_u64()] { a } else { result }
+            let vi = v.to_u64()
+            let fi = from.to_u64()
+            let change = push / (v - from).to_f64()
+            w.change[vi] -= change
+            w.shift[vi] += push
+            w.modifier[vi] += push
+            w.prelim[vi] += push
+            w.change[fi] += change
+            s_ir += push
+            s_or += push
+        }
+        s_il += w.modifier[il]
+        s_ir += w.modifier[ir]
+        s_or += w.modifier[out_right.to_u64()]
+        s_ol += w.modifier[out_left.to_u64()]
+        in_left = next_right(w, first, count, in_left)
+        in_right = next_left(w, first, count, in_right)
+    }
+    if in_left != NONE && next_right(w, first, count, out_right) == NONE {
+        w.thread[out_right.to_u64()] = in_left
+        w.modifier[out_right.to_u64()] += s_il - s_or
+    }
+    if in_right != NONE && next_left(w, first, count, out_left) == NONE {
+        w.thread[out_left.to_u64()] = in_right
+        w.modifier[out_left.to_u64()] += s_ir - s_ol
+        result = v
+    }
+    result
+}
+
+/// Writes each node's breadth position to `x` and its depth to `depth`. A collapsed node passes
+/// `count` 0.
+pub fn layout(first: [u32], count: [u32], radial: bool, mut x: [f64], mut depth: [f64]) {
+    let n = count.len()
+    if n == 0 { return }
+    let w = Walk {
+        parent: Vec.filled(n, NONE),
+        ancestor: Vec.filled(n, 0),
+        default: Vec.filled(n, NONE),
+        thread: Vec.filled(n, NONE),
+        prelim: Vec.filled(n, 0.0),
+        modifier: Vec.filled(n, 0.0),
+        change: Vec.filled(n, 0.0),
+        shift: Vec.filled(n, 0.0),
+        depth: Vec.filled(n, 0.0),
+    }
+    for i in 0..n {
+        w.ancestor[i] = i.to_u32()
+        for c in first[i].to_u64()..first[i].to_u64() + count[i].to_u64() {
+            w.parent[c] = i.to_u32()
+            w.depth[c] = w.depth[i] + 1.0
+        }
+    }
+    // Post-order: children left to right, then the node. `todo` holds node * 2 + (children done).
+    let todo: Vec<u64> = [0]
+    while todo.len() > 0 {
+        let top = todo.len() - 1
+        let t = todo[top]
+        let i = t / 2
+        if t % 2 == 0 {
+            todo[top] = t + 1
+            let c = count[i].to_u64()
+            while c > 0 {
+                c -= 1
+                todo.push((first[i].to_u64() + c) * 2)
+            }
+            continue
+        }
+        todo.truncate(top)
+        let p = w.parent[i]
+        let left = if p != NONE && i.to_u32() > first[p.to_u64()] { i.to_u32() - 1 } else { NONE }
+        if count[i] > 0 {
+            let shift: f64 = 0.0
+            let change: f64 = 0.0
+            let c = first[i].to_u64() + count[i].to_u64()
+            while c > first[i].to_u64() {
+                c -= 1
+                w.prelim[c] += shift
+                w.modifier[c] += shift
+                change += w.change[c]
+                shift += w.shift[c] + change
+            }
+            let mid = (w.prelim[first[i].to_u64()] + w.prelim[first[i].to_u64() + count[i].to_u64() - 1]) / 2.0
+            if left != NONE {
+                w.prelim[i] = w.prelim[left.to_u64()] + separation(w, i.to_u32(), left, radial)
+                w.modifier[i] = w.prelim[i] - mid
+            } else {
+                w.prelim[i] = mid
+            }
+        } else if left != NONE {
+            w.prelim[i] = w.prelim[left.to_u64()] + separation(w, i.to_u32(), left, radial)
+        }
+        if p != NONE {
+            let pi = p.to_u64()
+            let anc = if w.default[pi] == NONE { first[pi] } else { w.default[pi] }
+            w.default[pi] = if left != NONE { apportion(mut w, first, count, i.to_u32(), left, anc, radial) } else { anc }
+        }
+    }
+    x[0] = w.prelim[0]
+    depth[0] = 0.0
+    for i in 0..n {
+        for c in first[i].to_u64()..first[i].to_u64() + count[i].to_u64() {
+            x[c] = w.prelim[c] + w.modifier[i]
+            w.modifier[c] += w.modifier[i]
+            depth[c] = w.depth[c]
+        }
+    }
+}

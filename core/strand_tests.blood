@@ -1,0 +1,98 @@
+namespace bchart.strand
+
+/// Paints one line in translucent or solid black.
+priv fn one(w: u64, h: u64, xy: [f32], color: u32, width: f32) -> Vec<u32> {
+    let dst: Vec<u32> = Vec.filled(w * h, 0)
+    paint(mut dst, w, h, xy, [0u32, (xy.len() / 2).to_u32()], [0u32], [color], width, 10.0)
+    dst
+}
+
+/// Total coverage in pixels, read back from the alpha channel.
+priv fn ink(dst: Vec<u32>) -> f64 {
+    let s: f64 = 0.0
+    for p in dst { s += (p >> 24).to_f64() / 255.0 }
+    s
+}
+
+priv fn near(a: f64, b: f64, tol: f64) -> bool { (a - b).abs() <= tol }
+
+test "a line covers length times width in any direction" (seed: u64, mut t: std.Tape) {
+    let xy: Vec<f32> = []
+    for _ in 0u64..4 { xy.push(t.pick(400).to_f32() / 10.0 + 10.0) }
+    let dx = (xy[2] - xy[0]).to_f64()
+    let dy = (xy[3] - xy[1]).to_f64()
+    let len = (dx * dx + dy * dy).sqrt()
+    assert near(ink(one(64, 64, xy, 0xff000000, 2.0)), len * 2.0, len * 0.06 + 1.5)
+}
+
+test "points in between do not show" (seed: u64, mut t: std.Tape) {
+    let x0 = t.pick(240).to_f32() / 10.0 + 2.0
+    let y0 = t.pick(240).to_f32() / 10.0 + 2.0
+    let x1 = t.pick(240).to_f32() / 10.0 + 2.0
+    let y1 = t.pick(240).to_f32() / 10.0 + 2.0
+    let n = t.pick(20) + 2
+    let xy: Vec<f32> = []
+    for i in 0..n {
+        let f = i.to_f32() / (n - 1).to_f32()
+        xy.push(x0 + (x1 - x0) * f)
+        xy.push(y0 + (y1 - y0) * f)
+    }
+    let color = (t.pick(256) << 24).to_u32()
+    let width = t.pick(50).to_f32() / 10.0 + 0.3
+    let a = one(30, 30, xy, color, width)
+    let b = one(30, 30, [x0, y0, x1, y1], color, width)
+    // The next sixteenth of a pixel may be taken for one and not for the other.
+    for i in 0..a.len() { assert ((a[i] >> 24).to_i32() - (b[i] >> 24).to_i32()).abs() <= 32 }
+}
+
+test "missing and infinite points leave a gap" {
+    let nan = std.f32.NAN
+    assert ink(one(16, 16, [nan, 1.0, 9.0, 9.0, 1.0, nan, 9.0, 9.0, std.f32.INFINITY, 9.0], 0xff000000, 2.0)) == 0.0
+    let gap = one(16, 16, [0.0, 4.0, 4.0, 4.0, nan, nan, 8.0, 4.0, 12.0, 4.0], 0xff000000, 2.0)
+    assert near(ink(gap), 16.0, 0.01)
+    assert gap[4 * 16 + 6] == 0
+}
+
+test "wherever the points are, only the image is painted" (seed: u64, mut t: std.Tape) {
+    let xy: Vec<f32> = []
+    for _ in 0..(t.pick(12) + 2) * 2 {
+        let v = t.pick(1000).to_f32() / 10.0 - 40.0
+        xy.push(if t.pick(5) == 0 { v * 1000.0 } else { v })
+    }
+    let width = t.pick(49).to_f32() / 10.0
+    let n = (xy.len() / 2).to_u32()
+    let dst: Vec<u32> = Vec.filled(20 * 21, 0)
+    paint(mut dst, 20, 20, xy, [0u32, n], [0u32], [0x80808080u32], width, 10.0)
+    let acc: Vec<i16> = Vec.filled(20 * 21, 0)
+    splat(mut acc, 20, 20, xy, [0u32, n], [0u32], width, 10.0, 0.5, false)
+    for i in 0u64..20 {
+        assert dst[400 + i] == 0
+        assert acc[400 + i] == 0
+    }
+}
+
+test "density and direct painting agree" (seed: u64, mut t: std.Tape) {
+    let xy: Vec<f32> = []
+    for _ in 0u64..8 {
+        xy.push(t.pick(200).to_f32() / 10.0)
+        xy.push(t.pick(120).to_f32() / 10.0)
+    }
+    let start: [u32; 4] = [0, 3, 5, 8]
+    let rows: [u32; 3] = [2, 0, 1]
+    let a: Vec<u32> = Vec.filled(240, 0)
+    let b: Vec<u32> = Vec.filled(240, 0)
+    let acc: Vec<i16> = Vec.filled(240, 0)
+    let width = t.pick(40).to_f32() / 10.0 + 0.2
+    paint(mut a, 20, 12, xy, start, rows, [0x80000000u32, 0x80000000, 0x80000000], width, 10.0)
+    splat(mut acc, 20, 12, xy, start, rows, width, 10.0, 128.0 / 255.0, false)
+    bchart.splat.resolve(acc, 20, 0, 0, false, 20, 12, mut b)
+    for i in 0..a.len() { assert ((a[i] >> 24).to_i32() - (b[i] >> 24).to_i32()).abs() <= 12 }
+}
+
+test "lighter adds and saturates" {
+    let dst: Vec<u32> = Vec.filled(64, 0)
+    let acc: Vec<i16> = Vec.filled(64, 0)
+    for _ in 0u64..2 { splat(mut acc, 8, 8, [0.0, 4.0, 8.0, 4.0], [0u32, 2], [0u32], 2.0, 10.0, 128.0 / 255.0, true) }
+    bchart.splat.resolve(acc, 8, 0, 0x402010, true, 8, 8, mut dst)
+    assert dst[8 * 4 + 3] >> 24 == 255
+}

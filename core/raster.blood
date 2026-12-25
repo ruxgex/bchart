@@ -1,0 +1,113 @@
+/// Pixels and fields on images of premultiplied RGBA8 words, `0xAABBGGRR`. What covers areas is in
+/// [[bchart.front]], lines are in [[bchart.strand]].
+namespace bchart.raster
+
+const LOW: u32 = 0x00ff00ff
+
+/// `d * k / 256` on all four channels of one pixel.
+@inline(always) @overflow(wrap)
+priv fn scale1(d: u32, k: u32) -> u32 {
+    (((d & LOW) * k >> 8) & LOW) | ((d >> 8 & LOW) * k & 0xff00ff00)
+}
+
+/// Multiplies premultiplied colour `c` by coverage `cov` (0..=256).
+@inline(always)
+pub fn fade(c: u32, cov: u32) -> u32 { scale1(c, cov) }
+
+/// Fills `alpha` with the coverage (0..=255) of a disc of radius `r`, one `size * size` tile per
+/// sub-pixel phase: `phases * phases` tiles, x phase fastest. Radius `inner` cuts a hole.
+pub fn disc_masks(r: f32, inner: f32, size: u64, phases: u64, mut alpha: [u8]) {
+    let half = size.to_f32() / 2.0
+    for py in 0..phases {
+        for px in 0..phases {
+            let cx = half + (px.to_f32() + 0.5) / phases.to_f32() - 0.5
+            let cy = half + (py.to_f32() + 0.5) / phases.to_f32() - 0.5
+            let base = (py * phases + px) * size * size
+            for y in 0..size {
+                for x in 0..size {
+                    let dx = x.to_f32() + 0.5 - cx
+                    let dy = y.to_f32() + 0.5 - cy
+                    let d = (dx * dx + dy * dy).sqrt()
+                    let outer = (r - d + 0.5).max(0.0).min(1.0)
+                    let hole = if inner > 0.0 { (inner - d + 0.5).max(0.0).min(1.0) } else { 0.0 }
+                    alpha[base + y * size + x] = ((outer - hole).max(0.0) * 255.0 + 0.5).to_u8()
+                }
+            }
+        }
+    }
+}
+
+/// Converts premultiplied to straight alpha in place, as `putImageData` expects.
+@overflow(wrap)
+pub fn unpremultiply(mut dst: [u32]) {
+    let zero: simd<u32, 4> = std.simd.u32x4.splat(0)
+    let full: simd<u32, 4> = std.simd.u32x4.splat(255)
+    let shift: simd<u32, 4> = std.simd.u32x4.splat(24)
+    let n = dst.len()
+    let i: u64 = 0
+    while i < n {
+        if i + 4 <= n {
+            let a = std.simd.u32x4.load_slice(dst, i) >> shift
+            if std.simd.boolx4.all((a == zero) | (a == full)) {
+                i += 4
+                continue
+            }
+        }
+        let end = std.num.min(i + 4, n)
+        while i < end {
+            let p = dst[i]
+            let a = p >> 24
+            if a != 0 && a != 255 {
+                let k = 0xff0000 / a
+                let r = std.num.min((p & 255) * k + 0x8000 >> 16, 255)
+                let g = std.num.min((p >> 8 & 255) * k + 0x8000 >> 16, 255)
+                let b = std.num.min((p >> 16 & 255) * k + 0x8000 >> 16, 255)
+                dst[i] = a << 24 | b << 16 | g << 8 | r
+            }
+            i += 1
+        }
+    }
+}
+
+/// Builds the density field of a geo heatmap: stamps a `size * size` alpha brush at each point,
+/// scaled by the point's weight (0..=1), alpha accumulating as `a + s * (1 - a)`.
+pub fn density(mut acc: [f32], w: u64, h: u64, xy: [f32], weight: [f32], brush: [f32], size: u64) {
+    let half = size.to_f32() / 2.0
+    let wi = w.to_i64()
+    let hi = h.to_i64()
+    for p in 0..std.num.min(xy.len() / 2, weight.len()) {
+        let fx = xy[p * 2] - half
+        let fy = xy[p * 2 + 1] - half
+        let k = weight[p]
+        if !(k > 0.0) || !(fx > -4096.0 && fx < 65536.0 && fy > -4096.0 && fy < 65536.0) { continue }
+        let x0 = fx.round().to_i64()
+        let y0 = fy.round().to_i64()
+        for v in 0..size {
+            let y = y0 + v.to_i64()
+            if y < 0 || y >= hi { continue }
+            for u in 0..size {
+                let x = x0 + u.to_i64()
+                if x < 0 || x >= wi { continue }
+                let at = (y * wi + x).to_u64()
+                let s = brush[v * size + u] * k
+                acc[at] = acc[at] + s * (1.0 - acc[at])
+            }
+        }
+    }
+}
+
+/// Colours a density field through a 256-entry straight-alpha ramp; output is straight alpha.
+@overflow(wrap)
+pub fn colorize(acc: [f32], ramp: [u32], min_alpha: f32, max_alpha: f32, mut dst: [u32]) {
+    let n = std.num.min(acc.len(), dst.len())
+    for i in 0..n {
+        let a = acc[i]
+        if a <= 0.0 {
+            dst[i] = 0
+        } else {
+            let c = ramp[std.num.min((a * 255.0).to_u64(), 255)]
+            let alpha = (a * (max_alpha - min_alpha) + min_alpha) * (c >> 24).to_f32()
+            dst[i] = (c & 0x00ffffff) | (alpha.max(0.0).min(255.0) + 0.5).to_u32() << 24
+        }
+    }
+}

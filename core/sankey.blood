@@ -1,0 +1,241 @@
+/// Sankey layout: assigns nodes to layers, then relaxes their positions within each layer.
+namespace bchart.sankey
+
+pub const LEFT: u32 = 0
+pub const RIGHT: u32 = 1
+pub const JUSTIFY: u32 = 2
+
+/// Links of each node in CSR form: `at[start[i]..start[i + 1]]` are edge numbers.
+struct Links { start: Vec<u32>, at: Vec<u32> }
+
+priv fn links(ends: [u32], n: u64) -> Links {
+    let start: Vec<u32> = Vec.filled(n + 1, 0)
+    for v in ends { start[v.to_u64() + 1] += 1 }
+    for i in 0..n { start[i + 1] += start[i] }
+    let at: Vec<u32> = Vec.filled(ends.len(), 0)
+    let fill = start.clone()
+    for e in 0..ends.len() {
+        let v = ends[e].to_u64()
+        at[fill[v].to_u64()] = e.to_u32()
+        fill[v] += 1
+    }
+    Links { start, at }
+}
+
+/// Longest-path layering. Returns the number of layers, or 0 when the links form a cycle.
+priv fn layers(from: [u32], to: [u32], out: Links, fixed: [f64], align: u32, mut depth: [f64]) -> u64 {
+    let n = fixed.len()
+    let missing: Vec<u32> = Vec.filled(n, 0)
+    for v in to { missing[v.to_u64()] += 1 }
+    let ready: Vec<u32> = []
+    for i in 0..n { if missing[i] == 0 { ready.push(i.to_u32()) } }
+    let x: u64 = 0
+    let seen: u64 = 0
+    let deepest: f64 = -1.0
+    while ready.len() > 0 {
+        let next: Vec<u32> = []
+        for v in ready {
+            let i = v.to_u64()
+            seen += 1
+            depth[i] = if fixed[i] >= 0.0 { fixed[i] } else { x.to_f64() }
+            if fixed[i] > deepest { deepest = fixed[i] }
+            for k in out.start[i].to_u64()..out.start[i + 1].to_u64() {
+                let t = to[out.at[k].to_u64()].to_u64()
+                missing[t] -= 1
+                if missing[t] == 0 { next.push(t.to_u32()) }
+            }
+        }
+        x += 1
+        ready = move next
+    }
+    if seen < n { return 0 }
+    let last = deepest.max(x.to_f64() - 1.0)
+    if align == JUSTIFY {
+        for i in 0..n {
+            if !(fixed[i] >= 0.0) && out.start[i] == out.start[i + 1] { depth[i] = last }
+        }
+    } else if align == RIGHT {
+        // Distance to the farthest sink, found by relaxing links until nothing changes.
+        let height: Vec<f64> = Vec.filled(n, 0.0)
+        for _ in 0..n {
+            let moved = false
+            for e in 0..from.len() {
+                let a = from[e].to_u64()
+                let h = height[to[e].to_u64()] + 1.0
+                if h > height[a] {
+                    height[a] = h
+                    moved = true
+                }
+            }
+            if !moved { break }
+        }
+        for i in 0..n { if !(fixed[i] >= 0.0) { depth[i] = (last - height[i]).max(0.0) } }
+    }
+    last.to_u64() + 1
+}
+
+/// Sorts a layer by position (stable: ties keep their order) and pushes overlapping nodes apart,
+/// down first, then back up from the bottom edge.
+priv fn settle(mut rows: [u32], from: u64, to: u64, mut y: [f64], dy: [f64], gap: f64, height: f64, sort: bool) {
+    if from >= to { return }
+    if sort {
+        for i in from + 1..to {
+            let v = rows[i]
+            let key = y[v.to_u64()]
+            let j = i
+            while j > from && y[rows[j - 1].to_u64()] > key {
+                rows[j] = rows[j - 1]
+                j -= 1
+            }
+            rows[j] = v
+        }
+    }
+    let edge: f64 = 0.0
+    for k in from..to {
+        let i = rows[k].to_u64()
+        if edge > y[i] { y[i] = edge }
+        edge = y[i] + dy[i] + gap
+    }
+    let over = edge - gap - height
+    if over > 0.0 {
+        let last = rows[to - 1].to_u64()
+        y[last] -= over
+        edge = y[last]
+        let k = to - 1
+        while k > from {
+            k -= 1
+            let i = rows[k].to_u64()
+            let d = y[i] + dy[i] + gap - edge
+            if d > 0.0 { y[i] -= d }
+            edge = y[i]
+        }
+    }
+}
+
+/// Moves each node of a layer toward the value-weighted centre of its neighbours.
+priv fn pull(row: [u32], ls: Links, ends: [u32], value: [f64], dy: [f64], alpha: f64, mut y: [f64]) {
+    for v in row {
+        let i = v.to_u64()
+        let a = ls.start[i].to_u64()
+        let b = ls.start[i + 1].to_u64()
+        if a < b {
+            let sum: f64 = 0.0
+            let total: f64 = 0.0
+            let plain: f64 = 0.0
+            for k in a..b {
+                let e = ls.at[k].to_u64()
+                let o = ends[e].to_u64()
+                let c = y[o] + dy[o] / 2.0
+                plain += c
+                if value[e] == value[e] {
+                    sum += c * value[e]
+                    total += value[e]
+                }
+            }
+            let at = if total != 0.0 { sum / total } else { plain / (b - a).to_f64() }
+            y[i] += (at - (y[i] + dy[i] / 2.0)) * alpha
+        }
+    }
+}
+
+/// Orders `list` by the far end's position and lays the bands side by side.
+priv fn bands(ls: Links, ends: [u32], y: [f64], band: [f64], mut offset: [f64]) {
+    for i in 0..ls.start.len() - 1 {
+        let a = ls.start[i].to_u64()
+        let b = ls.start[i + 1].to_u64()
+        let list: Vec<u32> = []
+        for k in a..b { list.push(ls.at[k]) }
+        for k in 1..list.len() {
+            let e = list[k]
+            let key = y[ends[e.to_u64()].to_u64()]
+            let j = k
+            while j > 0 && y[ends[list[j - 1].to_u64()].to_u64()] > key {
+                list[j] = list[j - 1]
+                j -= 1
+            }
+            list[j] = e
+        }
+        let at: f64 = 0.0
+        for e in list {
+            offset[e.to_u64()] = at
+            at += band[e.to_u64()]
+        }
+    }
+}
+
+/// Lays out `value.len()` links over `size.len()` nodes. `size` holds each node's own value and
+/// receives its thickness; `fixed` its forced layer, or NaN. Writes the layer to `depth`, the
+/// position to `y`, each link's thickness to `band` and its offsets to `sy` and `ty`.
+/// Returns the number of layers, 0 for a cyclic graph.
+pub fn layout(
+    from: [u32], to: [u32], value: [f64], mut size: [f64], fixed: [f64],
+    height: f64, gap: f64, iterations: u32, align: u32, sort: bool,
+    mut depth: [f64], mut y: [f64], mut band: [f64], mut sy: [f64], mut ty: [f64],
+) -> u32 {
+    let n = size.len()
+    if n == 0 { return 0 }
+    let out = links(from, n)
+    let into = links(to, n)
+    let sum_out: Vec<f64> = Vec.filled(n, 0.0)
+    let sum_in: Vec<f64> = Vec.filled(n, 0.0)
+    for e in 0..value.len() {
+        if value[e] == value[e] {
+            sum_out[from[e].to_u64()] += value[e]
+            sum_in[to[e].to_u64()] += value[e]
+        }
+    }
+    let rounds = iterations
+    for i in 0..n {
+        let own = if size[i] == size[i] { size[i] } else { 0.0 }
+        size[i] = own.max(sum_out[i]).max(sum_in[i])
+        if size[i] == 0.0 { rounds = 0 }
+    }
+    let count = layers(from, to, out, fixed, align, mut depth)
+    if count == 0 { return 0 }
+    // Rows grouped by layer, each in node order.
+    let row_start: Vec<u64> = Vec.filled(count + 1, 0)
+    for i in 0..n { row_start[depth[i].to_u64() + 1] += 1 }
+    for c in 0..count { row_start[c + 1] += row_start[c] }
+    let rows: Vec<u32> = Vec.filled(n, 0)
+    let fill = row_start.clone()
+    for i in 0..n {
+        let c = depth[i].to_u64()
+        rows[fill[c]] = i.to_u32()
+        fill[c] += 1
+    }
+    let most: u64 = 0
+    let totals: Vec<f64> = Vec.filled(count, 0.0)
+    for c in 0..count {
+        most = std.num.max(most, row_start[c + 1] - row_start[c])
+        for k in row_start[c]..row_start[c + 1] { totals[c] += size[rows[k].to_u64()] }
+    }
+    // Where the gaps alone would fill the height they get half of it.
+    let room = if most < 2 || (most - 1).to_f64() * gap < height { gap } else { height / 2.0 / (most - 1).to_f64() }
+    let ky = std.f64.INFINITY
+    for c in 0..count {
+        let m = row_start[c + 1] - row_start[c]
+        if m > 0 { ky = ky.min((height - (m - 1).to_f64() * room) / totals[c]) }
+    }
+    if !(ky >= 0.0) || ky == std.f64.INFINITY { ky = 0.0 }
+    for c in 0..count {
+        for k in row_start[c]..row_start[c + 1] { y[rows[k].to_u64()] = (k - row_start[c]).to_f64() }
+    }
+    for i in 0..n { size[i] *= ky }
+    for e in 0..value.len() { band[e] = if value[e] == value[e] { value[e] * ky } else { 0.0 } }
+    for c in 0..count { settle(mut rows, row_start[c], row_start[c + 1], mut y, size, room, height, sort) }
+    let alpha: f64 = 1.0
+    for _ in 0..rounds {
+        alpha *= 0.99
+        let c = count
+        while c > 0 {
+            c -= 1
+            pull(rows.view_of()[row_start[c]..row_start[c + 1]], out, to, value, size, alpha, mut y)
+        }
+        for c in 0..count { settle(mut rows, row_start[c], row_start[c + 1], mut y, size, room, height, sort) }
+        for c in 0..count { pull(rows.view_of()[row_start[c]..row_start[c + 1]], into, from, value, size, alpha, mut y) }
+        for c in 0..count { settle(mut rows, row_start[c], row_start[c + 1], mut y, size, room, height, sort) }
+    }
+    bands(out, to, y, band, mut sy)
+    bands(into, from, y, band, mut ty)
+    count.to_u32()
+}

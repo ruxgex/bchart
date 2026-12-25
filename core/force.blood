@@ -1,0 +1,252 @@
+/// Force-directed graph layout: springs, gravity and pairwise repulsion with friction cooling.
+/// Same integration as ECharts' force layout. Above [[EXACT_LIMIT]] nodes, repulsion uses a
+/// Barnes–Hut quadtree, so a step costs `O(n log n)` instead of `O(n^2)`.
+namespace bchart.force
+
+pub const EXACT_LIMIT: u64 = 400
+const THETA2: f64 = 0.64
+const NONE: u32 = 0xffffffff
+
+struct Tree {
+    /// Four children per cell; a leaf stores its first point in `child[0]` slot of `head`.
+    child: Vec<u32>
+    head: Vec<u32>
+    next: Vec<u32>
+    /// Per cell: summed x, summed y, summed repulsion, point count.
+    mass: Vec<f64>
+}
+
+priv fn Tree.new(n: u64) -> Tree {
+    Tree {
+        child: Vec.with_capacity<u32>(n * 8),
+        head: Vec.with_capacity<u32>(n * 2),
+        next: Vec.filled(n, NONE),
+        mass: Vec.with_capacity<f64>(n * 8),
+    }
+}
+
+priv fn Tree.cell(mut t: Tree) -> u32 {
+    let id = t.head.len().to_u32()
+    for _ in 0u64..4 { t.child.push(NONE) }
+    t.head.push(NONE)
+    for _ in 0u64..4 { t.mass.push(0.0) }
+    id
+}
+
+/// Inserts every point. Cells split until they hold one point or reach the depth limit, where
+/// coincident points share a leaf through `next`.
+priv fn Tree.fill(mut t: Tree, p: [f64], rep: [f64], x0: f64, y0: f64, size: f64) {
+    t.child.clear()
+    t.head.clear()
+    t.mass.clear()
+    let root = t.cell()
+    let n = rep.len()
+    for i in 0..n {
+        t.next[i] = NONE
+        let px = p[i * 2]
+        let py = p[i * 2 + 1]
+        let c = root.to_u64()
+        let cx = x0
+        let cy = y0
+        let half = size / 2.0
+        let depth: u64 = 0
+        loop {
+            t.mass[c * 4] += px
+            t.mass[c * 4 + 1] += py
+            t.mass[c * 4 + 2] += rep[i]
+            t.mass[c * 4 + 3] += 1.0
+            let first = t.mass[c * 4 + 3] == 1.0
+            if first || depth >= 24 {
+                t.next[i] = t.head[c]
+                t.head[c] = i.to_u32()
+                break
+            }
+            // A second point arrives in a leaf: push the resident one level down.
+            let resident = t.head[c]
+            if resident != NONE {
+                t.head[c] = NONE
+                let r = resident.to_u64()
+                let q: u64 = (if p[r * 2] >= cx + half { 1 } else { 0 }) + (if p[r * 2 + 1] >= cy + half { 2 } else { 0 })
+                let k = t.cell().to_u64()
+                t.child[c * 4 + q] = k.to_u32()
+                t.mass[k * 4] = p[r * 2]
+                t.mass[k * 4 + 1] = p[r * 2 + 1]
+                t.mass[k * 4 + 2] = rep[r]
+                t.mass[k * 4 + 3] = 1.0
+                t.next[r] = NONE
+                t.head[k] = resident
+            }
+            let right = px >= cx + half
+            let low = py >= cy + half
+            let q: u64 = (if right { 1 } else { 0 }) + (if low { 2 } else { 0 })
+            if t.child[c * 4 + q] == NONE {
+                let k = t.cell()
+                t.child[c * 4 + q] = k
+            }
+            c = t.child[c * 4 + q].to_u64()
+            if right { cx += half }
+            if low { cy += half }
+            half /= 2.0
+            depth += 1
+        }
+    }
+}
+
+/// A repeatable direction for two nodes that sit on the same spot.
+priv fn nudge(i: u64, j: u64) -> (f64, f64) {
+    let h = (i.wrapping_mul(0x9e3779b97f4a7c15) ^ j.wrapping_mul(0xc2b2ae3d27d4eb4f)) >> 20
+    ((h & 1023).to_f64() / 1023.0 - 0.5, (h >> 10 & 1023).to_f64() / 1023.0 - 0.5)
+}
+
+priv fn repel_exact(p: [f64], rep: [f64], mut q: [f64], fixed: [u32]) {
+    let n = rep.len()
+    for i in 0..n {
+        for j in i + 1..n {
+            let dx = p[j * 2] - p[i * 2]
+            let dy = p[j * 2 + 1] - p[i * 2 + 1]
+            let d2 = dx * dx + dy * dy
+            if d2 == 0.0 {
+                let v = nudge(i, j)
+                dx = v.0
+                dy = v.1
+                d2 = 1.0
+            }
+            let f = (rep[i] + rep[j]) / d2
+            if fixed[i] == 0 {
+                q[i * 2] += dx * f
+                q[i * 2 + 1] += dy * f
+            }
+            if fixed[j] == 0 {
+                q[j * 2] -= dx * f
+                q[j * 2 + 1] -= dy * f
+            }
+        }
+    }
+}
+
+priv fn repel_tree(mut t: Tree, p: [f64], rep: [f64], mut q: [f64], fixed: [u32]) {
+    let n = rep.len()
+    let x0 = std.f64.INFINITY
+    let y0 = x0
+    let x1 = -x0
+    let y1 = -x0
+    for i in 0..n {
+        x0 = x0.min(p[i * 2])
+        x1 = x1.max(p[i * 2])
+        y0 = y0.min(p[i * 2 + 1])
+        y1 = y1.max(p[i * 2 + 1])
+    }
+    let size = (x1 - x0).max(y1 - y0) * 1.0001 + 1e-6
+    t.fill(p, rep, x0, y0, size)
+    let stack: Vec<u32> = Vec.with_capacity<u32>(256)
+    let level: Vec<f64> = Vec.with_capacity<f64>(256)
+    for i in 0..n {
+        if fixed[i] != 0 { continue }
+        let px = p[i * 2]
+        let py = p[i * 2 + 1]
+        let fx: f64 = 0.0
+        let fy: f64 = 0.0
+        stack.clear()
+        level.clear()
+        stack.push(0)
+        level.push(size * size)
+        while stack.len() > 0 {
+            let top = stack.len() - 1
+            let c = stack[top].to_u64()
+            let s2 = level[top]
+            stack.truncate(top)
+            level.truncate(top)
+            let cnt = t.mass[c * 4 + 3]
+            let dx = t.mass[c * 4] / cnt - px
+            let dy = t.mass[c * 4 + 1] / cnt - py
+            let d2 = dx * dx + dy * dy
+            let leaf = t.head[c] != NONE
+            if !leaf && s2 < THETA2 * d2 {
+                let f = (rep[i] * cnt + t.mass[c * 4 + 2]) / d2
+                fx += dx * f
+                fy += dy * f
+            } else if leaf {
+                let k = t.head[c]
+                while k != NONE {
+                    let j = k.to_u64()
+                    if j != i {
+                        let ex = p[j * 2] - px
+                        let ey = p[j * 2 + 1] - py
+                        let e2 = ex * ex + ey * ey
+                        if e2 == 0.0 {
+                            let v = if i < j { nudge(i, j) } else { nudge(j, i) }
+                            ex = if i < j { v.0 } else { -v.0 }
+                            ey = if i < j { v.1 } else { -v.1 }
+                            e2 = 1.0
+                        }
+                        let f = (rep[i] + rep[j]) / e2
+                        fx += ex * f
+                        fy += ey * f
+                    }
+                    k = t.next[j]
+                }
+            } else {
+                for o in 0..4 {
+                    let k = t.child[c * 4 + o]
+                    if k != NONE {
+                        stack.push(k)
+                        level.push(s2 / 4.0)
+                    }
+                }
+            }
+        }
+        q[i * 2] += fx
+        q[i * 2 + 1] += fy
+    }
+}
+
+/// Runs up to `steps` iterations and returns the friction left; the layout has settled below 0.01.
+/// `p` holds `[x, y]` per node, `prev` the previous positions. `edges` holds `[from, to]` per
+/// link and `length` its rest length, NaN for links that don't pull.
+pub fn run(
+    mut p: [f64], mut prev: [f64], rep: [f64], fixed: [u32], edges: [u32], length: [f64],
+    cx: f64, cy: f64, gravity: f64, friction: f64, steps: u32,
+) -> f64 {
+    let n = rep.len()
+    let k = friction
+    let tree = Tree.new(if n > EXACT_LIMIT { n } else { 0 })
+    for _ in 0..steps {
+        if k < 0.01 { break }
+        for e in 0..length.len() {
+            let len = length[e]
+            if len == len {
+                let a = edges[e * 2].to_u64()
+                let b = edges[e * 2 + 1].to_u64()
+                let dx = p[b * 2] - p[a * 2]
+                let dy = p[b * 2 + 1] - p[a * 2 + 1]
+                let d = (dx * dx + dy * dy).sqrt()
+                let w = rep[b] / (rep[a] + rep[b])
+                if w != w { w = 0.0 }
+                let s = if d == 0.0 { 0.0 } else { (d - len) * k / d }
+                if fixed[a] == 0 {
+                    p[a * 2] += dx * s * w
+                    p[a * 2 + 1] += dy * s * w
+                }
+                if fixed[b] == 0 {
+                    p[b * 2] -= dx * s * (1.0 - w)
+                    p[b * 2 + 1] -= dy * s * (1.0 - w)
+                }
+            }
+        }
+        for i in 0..n {
+            if fixed[i] == 0 {
+                p[i * 2] += (cx - p[i * 2]) * gravity * k
+                p[i * 2 + 1] += (cy - p[i * 2 + 1]) * gravity * k
+            }
+        }
+        if n > EXACT_LIMIT { repel_tree(mut tree, p, rep, mut prev, fixed) } else { repel_exact(p, rep, mut prev, fixed) }
+        for i in 0..n * 2 {
+            if fixed[i / 2] == 0 {
+                p[i] += (p[i] - prev[i]) * k
+                prev[i] = p[i]
+            }
+        }
+        k *= 0.992
+    }
+    k
+}

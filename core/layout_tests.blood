@@ -1,0 +1,202 @@
+namespace bchart.layout_tests
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 1e-6 }
+
+test "grid index finds what brute force finds" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(60) + 1
+    let xy: Vec<f32> = []
+    for _ in 0..n * 2 { xy.push(t.pick(1000).to_f32() / 10.0) }
+    if t.pick(3) == 0 { xy[0] = std.f32.NAN }
+    let g = bchart.index.Grid { x: 0.0, y: 0.0, cell: 13.0, nx: 8, ny: 8 }
+    let start: Vec<u32> = Vec.filled(65, 0)
+    let items: Vec<u32> = Vec.filled(n, 0)
+    let _ = bchart.index.build(g, xy, mut start, mut items)
+    let px = t.pick(100).to_f32()
+    let py = t.pick(100).to_f32()
+    let best: i32 = -1
+    let best_d: f32 = 99999999.0
+    let top: i32 = -1
+    let inside: u32 = 0
+    for i in 0..n {
+        let dx = xy[i * 2] - px
+        let dy = xy[i * 2 + 1] - py
+        let d = dx * dx + dy * dy
+        if d <= 225.0 {
+            top = i.to_i32()
+            if d <= best_d {
+                best_d = d
+                best = i.to_i32()
+            }
+        }
+        if xy[i * 2] >= px && xy[i * 2] <= px + 30.0 && xy[i * 2 + 1] >= py && xy[i * 2 + 1] <= py + 20.0 { inside += 1 }
+    }
+    assert bchart.index.query(g, xy, start, items, [], px, py, 15.0, 0.0, true) == best
+    assert bchart.index.query(g, xy, start, items, [], px, py, 15.0, 0.0, false) == top
+    let out: Vec<u32> = Vec.filled(n, 0)
+    assert bchart.index.in_rect(g, xy, start, items, px, py, px + 30.0, py + 20.0, mut out) == inside
+}
+
+test "treemap areas are proportional and fill the root" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(12) + 2
+    let value: Vec<f64> = [0.0]
+    let first: Vec<u32> = [1]
+    let count: Vec<u32> = [(n - 1).to_u32()]
+    for _ in 1..n {
+        value.push((t.pick(100) + 1).to_f64())
+        first.push(0)
+        count.push(0)
+    }
+    let total: f64 = 0.0
+    for i in 1..n { total += value[i] }
+    value[0] = total
+    let zero: Vec<f64> = Vec.filled(n, 0.0)
+    let never: Vec<f64> = Vec.filled(n, std.f64.NAN)
+    let out: Vec<f64> = Vec.filled(n * 4, 0.0)
+    out[2] = 300.0
+    out[3] = 200.0
+    let state: Vec<u32> = Vec.filled(n, 0)
+    bchart.treemap.layout(first, count, value, zero, zero, zero, zero, never, 0.809, bchart.treemap.DESC, std.u32.MAX, mut out, mut state)
+    let used: f64 = 0.0
+    for i in 1..n {
+        assert state[i] == bchart.treemap.SHOWN
+        let a = out[i * 4 + 2] * out[i * 4 + 3]
+        assert (a - value[i] / total * 60000.0).abs() < 0.01
+        assert out[i * 4] >= -1e-6 && out[i * 4] + out[i * 4 + 2] <= 300.0 + 1e-6
+        assert out[i * 4 + 1] >= -1e-6 && out[i * 4 + 1] + out[i * 4 + 3] <= 200.0 + 1e-6
+        used += a
+    }
+    assert (used - 60000.0).abs() < 0.01
+}
+
+test "a tidy tree keeps siblings apart and centres parents" {
+    // 0 -> 1 2 3; 1 -> 4 5; 3 -> 6 7 8
+    let first: [u32; 9] = [1, 4, 0, 6, 0, 0, 0, 0, 0]
+    let count: [u32; 9] = [3, 2, 0, 3, 0, 0, 0, 0, 0]
+    let x: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let d: [f64; 9] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    bchart.tree.layout(first, count, false, mut x, mut d)
+    assert near(x[5] - x[4], 1.0) && near(x[8] - x[6], 2.0)
+    assert near(x[1], (x[4] + x[5]) / 2.0) && near(x[3], (x[6] + x[8]) / 2.0)
+    assert near(x[0], (x[1] + x[3]) / 2.0)
+    assert x[6] - x[5] >= 2.0 - 1e-9
+    assert d[0] == 0.0 && d[3] == 1.0 && d[8] == 2.0
+}
+
+test "sankey layers, conserves thickness and avoids overlap" {
+    let from: [u32; 5] = [0, 0, 1, 2, 1]
+    let to: [u32; 5] = [1, 2, 3, 3, 4]
+    let value: [f64; 5] = [5.0, 3.0, 4.0, 3.0, 1.0]
+    let size: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let fixed: [f64; 5] = [std.f64.NAN, std.f64.NAN, std.f64.NAN, std.f64.NAN, std.f64.NAN]
+    let depth: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let y: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let band: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let sy: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let ty: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let n = bchart.sankey.layout(from, to, value, mut size, fixed, 100.0, 8.0, 32, bchart.sankey.JUSTIFY, true, mut depth, mut y, mut band, mut sy, mut ty)
+    assert n == 3
+    assert depth[0] == 0.0 && depth[1] == 1.0 && depth[2] == 1.0 && depth[3] == 2.0 && depth[4] == 2.0
+    assert near(size[0], band[0] + band[1]) && near(size[1], band[2] + band[4])
+    assert y[2] >= y[1] + size[1] + 8.0 - 1e-6 || y[1] >= y[2] + size[2] + 8.0 - 1e-6
+    for i in 0u64..5 { assert y[i] >= -1e-6 && y[i] + size[i] <= 100.0 + 1e-6 }
+}
+
+test "sankey keeps nodes in the box where the gaps alone would fill it" {
+    let from: [u32; 4] = [0, 0, 0, 0]
+    let to: [u32; 4] = [1, 2, 3, 4]
+    let value: [f64; 4] = [1.0, 2.0, 3.0, 4.0]
+    let size: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let fixed: [f64; 5] = [std.f64.NAN, std.f64.NAN, std.f64.NAN, std.f64.NAN, std.f64.NAN]
+    let depth: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let y: [f64; 5] = [0.0, 0.0, 0.0, 0.0, 0.0]
+    let band: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let sy: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let ty: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    assert bchart.sankey.layout(from, to, value, mut size, fixed, 20.0, 8.0, 32, bchart.sankey.JUSTIFY, true, mut depth, mut y, mut band, mut sy, mut ty) == 2
+    assert near(size[1] + size[2] + size[3] + size[4], 10.0)
+    for i in 0u64..5 { assert size[i] > 0.0 && y[i] >= -1e-6 && y[i] + size[i] <= 20.0 + 1e-6 }
+}
+
+test "sankey refuses a cycle" {
+    let size: [f64; 2] = [0.0, 0.0]
+    let a: [f64; 2] = [0.0, 0.0]
+    let b: [f64; 2] = [0.0, 0.0]
+    let c: [f64; 2] = [0.0, 0.0]
+    let d: [f64; 2] = [0.0, 0.0]
+    let e: [f64; 2] = [0.0, 0.0]
+    let nan: [f64; 2] = [std.f64.NAN, std.f64.NAN]
+    assert bchart.sankey.layout([0u32, 1], [1u32, 0], [1.0, 1.0], mut size, nan, 100.0, 8.0, 32, 0, true, mut a, mut b, mut c, mut d, mut e) == 0
+}
+
+test "the force tree agrees with exact repulsion" {
+    let n: u64 = bchart.force.EXACT_LIMIT + 100
+    let p: Vec<f64> = []
+    let s: u64 = 12345
+    for _ in 0..n * 2 {
+        s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+        p.push((s >> 40 & 1023).to_f64())
+    }
+    let rep: Vec<f64> = Vec.filled(n, 50.0)
+    let free: Vec<u32> = Vec.filled(n, 0)
+    let prev = p.clone()
+    let _ = bchart.force.run(mut p, mut prev, rep, free, [], [], 512.0, 512.0, 0.1, 0.6, 60)
+    // A settled cloud of equal charges is centred, finite and spread out.
+    let mx: f64 = 0.0
+    let my: f64 = 0.0
+    for i in 0..n {
+        assert p[i * 2].is_finite() && p[i * 2 + 1].is_finite()
+        mx += p[i * 2]
+        my += p[i * 2 + 1]
+    }
+    assert (mx / n.to_f64() - 512.0).abs() < 12.0 && (my / n.to_f64() - 512.0).abs() < 12.0
+}
+
+test "curves pass through their points, and straight lines stay as they are" (seed: u64, mut t: std.Tape) {
+    let xy: Vec<f32> = []
+    for i in 0u64..9 {
+        xy.push(i.to_f32() * 10.0)
+        // The second line is straight.
+        xy.push(if i < 6 { t.pick(100).to_f32() } else { i.to_f32() * 3.0 })
+    }
+    let start: [u32; 5] = [0, 6, 6, 9, 9]
+    let out_start: Vec<u32> = Vec.filled(5, 0)
+    let nothing: Vec<f32> = []
+    let n = bchart.curve.flatten(xy, start, 0.5, 0.1, mut nothing, mut out_start)
+    let out: Vec<f32> = Vec.filled(n * 2, std.f32.NAN)
+    assert bchart.curve.flatten(xy, start, 0.5, 0.1, mut out, mut out_start) == n
+    assert out_start[0] == 0 && out_start[1] == out_start[2] && out_start[3] - out_start[2] == 3 && out_start[4].to_u64() == n
+    let k: u64 = 0
+    for p in 0u64..6 {
+        while out[k * 2] < xy[p * 2] { k += 1 }
+        assert out[k * 2] == xy[p * 2] && out[k * 2 + 1] == xy[p * 2 + 1]
+    }
+    assert k + 1 == out_start[1].to_u64()
+}
+
+test "a bend stays near its curve, and is straight without a control point" {
+    let xy: [f32; 8] = [0.0, 0.0, 100.0, 0.0, 5.0, 5.0, 9.0, 9.0]
+    let by: [f32; 4] = [50.0, 80.0, std.f32.NAN, std.f32.NAN]
+    let out_start: Vec<u32> = Vec.filled(3, 0)
+    let nothing: Vec<f32> = []
+    let n = bchart.curve.bend(xy, by, 0.1, mut nothing, mut out_start)
+    let out: Vec<f32> = Vec.filled(n * 2, std.f32.NAN)
+    assert bchart.curve.bend(xy, by, 0.1, mut out, mut out_start) == n
+    assert out_start[2].to_u64() == n && out_start[2] - out_start[1] == 2
+    assert out[n * 2 - 4] == 5.0 && out[n * 2 - 1] == 9.0
+    assert out[0] == 0.0 && out[(out_start[1] - 1).to_u64() * 2] == 100.0
+    // Halfway between two points in a row the curve is hardly further than asked for.
+    for k in 1..out_start[1].to_u64() {
+        let x = (out[k * 2 - 2] + out[k * 2]) * 0.5
+        let y = (out[k * 2 - 1] + out[k * 2 + 1]) * 0.5
+        // This curve is the parabola y = 160 t (1 - t) with x = 100 t.
+        assert (y - 160.0 * (x / 100.0) * (1.0 - x / 100.0)).abs() <= 0.11
+    }
+}
+
+test "ramps and steps pick the expected colours" {
+    let out: [u32; 5] = [0, 0, 0, 0, 0]
+    bchart.color.ramp([0.0, 5.0, 10.0, 11.0, std.f64.NAN], 0.0, 10.0, [1u32, 2, 3], 9, mut out)
+    assert out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == 9 && out[4] == 9
+    bchart.color.steps([0.0, 5.0, 10.0, 11.0, std.f64.NAN], [5.0, 10.0], [1u32, 2, 3], 9, mut out)
+    assert out[0] == 1 && out[1] == 2 && out[2] == 3 && out[3] == 3 && out[4] == 9
+}

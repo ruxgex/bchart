@@ -1,0 +1,9 @@
+/// Bchart's WebAssembly core: stateless kernels over columns that JavaScript owns.
+/// No capabilities, no host imports. Only `abi.blood` exports symbols.
+Package {
+    name: "bchart-core"
+    src: "."
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bc_*"] }
+}

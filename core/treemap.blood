@@ -1,0 +1,171 @@
+/// Squarified treemap over a whole tree in one call.
+///
+/// Nodes are numbered breadth-first, so the children of node `i` are the run
+/// `first[i]..first[i] + count[i]`. Rectangles are relative to the parent's top-left corner.
+namespace bchart.treemap
+
+pub const UNSORTED: u32 = 0
+pub const DESC: u32 = 1
+pub const ASC: u32 = 2
+
+pub const HIDDEN: u32 = 0
+pub const SHOWN: u32 = 1
+/// Shown, but its children were cut off by `leaf_depth`.
+pub const LEAF_ROOT: u32 = 2
+
+@derive(Copy)
+struct Rect { x: f64, y: f64, w: f64, h: f64 }
+
+priv fn worst(area: [f64], row: [u32], sum: f64, side: f64, ratio: f64) -> f64 {
+    let hi: f64 = 0.0
+    let lo = std.f64.INFINITY
+    for v in row {
+        let a = area[v.to_u64()]
+        if a > 0.0 {
+            hi = hi.max(a)
+            lo = lo.min(a)
+        }
+    }
+    let s2 = sum * sum
+    let f = side * side * ratio
+    if s2 > 0.0 { (f * hi / s2).max(s2 / (f * lo)) } else { std.f64.INFINITY }
+}
+
+/// Lays one row along the shorter side of `r` and shrinks `r` by it.
+priv fn place(area: [f64], row: [u32], sum: f64, side: f64, mut r: Rect, half_gap: f64, flush: bool, mut out: [f64]) {
+    let wide = side == r.w
+    let at = if wide { r.x } else { r.y }
+    let end = if wide { r.x + r.w } else { r.y + r.h }
+    let room = if wide { r.h } else { r.w }
+    let thick = if side > 0.0 { sum / side } else { 0.0 }
+    if flush || thick > room { thick = room }
+    let across = (thick - 2.0 * half_gap).max(0.0)
+    let last = row.len() - 1
+    for k in 0..row.len() {
+        let i = row[k].to_u64()
+        let step = if thick > 0.0 { area[i] / thick } else { 0.0 }
+        let remain = end - at
+        let len = if k == last || remain < step { remain } else { step }
+        let along = (len - 2.0 * half_gap).max(0.0)
+        let pa = at + half_gap.min(along / 2.0)
+        let pb = (if wide { r.y } else { r.x }) + half_gap.min(across / 2.0)
+        out[i * 4] = if wide { pa } else { pb }
+        out[i * 4 + 1] = if wide { pb } else { pa }
+        out[i * 4 + 2] = if wide { along } else { across }
+        out[i * 4 + 3] = if wide { across } else { along }
+        at += len
+    }
+    if wide {
+        r.y += thick
+        r.h -= thick
+    } else {
+        r.x += thick
+        r.w -= thick
+    }
+}
+
+/// `out[0..4]` must hold the root rectangle. `border`, `gap` and `upper` are each node's border
+/// width, gap between children and header height. `visible_min` drops children smaller than that
+/// area; `children_min` hides the grandchildren of small nodes (NaN: never). `leaf_depth` is
+/// counted from the root, or `u32.MAX`. `state` gets HIDDEN, SHOWN or LEAF_ROOT per node.
+pub fn layout(
+    first: [u32], count: [u32], value: [f64], border: [f64], gap: [f64], upper: [f64],
+    visible_min: [f64], children_min: [f64], ratio: f64, order: u32, leaf_depth: u32,
+    mut out: [f64], mut state: [u32],
+) {
+    let n = value.len()
+    if n == 0 { return }
+    let depth: Vec<u32> = Vec.filled(n, 0)
+    let hide: Vec<bool> = Vec.filled(n, false)
+    let area: Vec<f64> = Vec.filled(n, 0.0)
+    for i in 0..n { state[i] = HIDDEN }
+    state[0] = SHOWN
+    // Breadth-first numbering puts every parent before its children.
+    for i in 0..n {
+        if state[i] == HIDDEN || count[i] == 0 { continue }
+        let from = first[i].to_u64()
+        let cut = depth[i] >= leaf_depth
+        if hide[i] && !cut { continue }
+        let half_gap = gap[i] / 2.0
+        let head = border[i].max(upper[i])
+        let w = (out[i * 4 + 2] - 2.0 * (border[i] - half_gap)).max(0.0)
+        let h = (out[i * 4 + 3] - (border[i] - half_gap) - (head - half_gap)).max(0.0)
+        let total = w * h
+        let kids: Vec<u32> = []
+        let sum: f64 = 0.0
+        for k in from..from + count[i].to_u64() {
+            kids.push(k.to_u32())
+            if value[k] == value[k] { sum += value[k] }
+        }
+        if sum == 0.0 { continue }
+        if order == DESC {
+            kids.sort_by { a, b =>
+                let x = value[a.to_u64()]
+                let y = value[b.to_u64()]
+                if x > y { .Less } else if x < y { .Greater } else { b.cmp(a) }
+            }
+        } else if order == ASC {
+            kids.sort_by { a, b =>
+                let x = value[a.to_u64()]
+                let y = value[b.to_u64()]
+                if x < y { .Less } else if x > y { .Greater } else { a.cmp(b) }
+            }
+        }
+        if order != UNSORTED {
+            // Drop children too small to see, smallest first, sharing their area out.
+            let keep = kids.len()
+            for back in 0..kids.len() {
+                let k = kids.len() - 1 - back
+                let v = value[kids[if order == ASC { back } else { k }].to_u64()]
+                if v / sum * total < visible_min[i] {
+                    keep = k
+                    sum -= v
+                }
+            }
+            if order == ASC {
+                let cutoff = kids.len() - keep
+                kids = kids.slice(cutoff, kids.len())
+            } else {
+                kids.truncate(keep)
+            }
+            if !(sum > 0.0) { continue }
+        }
+        if cut {
+            if kids.len() > 0 { state[i] = LEAF_ROOT }
+            continue
+        }
+        for k in kids { area[k.to_u64()] = value[k.to_u64()] / sum * total }
+        let r = Rect { x: border[i] - half_gap, y: head - half_gap, w, h }
+        let side = w.min(h)
+        let best = std.f64.INFINITY
+        let row: Vec<u32> = []
+        let row_sum: f64 = 0.0
+        let k: u64 = 0
+        while k < kids.len() {
+            let a = area[kids[k].to_u64()]
+            row.push(kids[k])
+            row_sum += a
+            let score = worst(area, row, row_sum, side, ratio)
+            if score <= best {
+                k += 1
+                best = score
+            } else {
+                row.truncate(row.len() - 1)
+                row_sum -= a
+                place(area, row, row_sum, side, mut r, half_gap, false, mut out)
+                side = r.w.min(r.h)
+                row.clear()
+                row_sum = 0.0
+                best = std.f64.INFINITY
+            }
+        }
+        if row.len() > 0 { place(area, row, row_sum, side, mut r, half_gap, true, mut out) }
+        let hidden = hide[i] || (children_min[i] == children_min[i] && total < children_min[i])
+        for v in kids {
+            let c = v.to_u64()
+            state[c] = SHOWN
+            hide[c] = hidden
+            depth[c] = depth[i] + 1
+        }
+    }
+}

@@ -1,0 +1,10 @@
+node_modules/
+dist/
+core/.blood/
+compat/out/
+compat/cache/
+bench/out/
+test/.built/
+*.log
+.DS_Store
+.idea/

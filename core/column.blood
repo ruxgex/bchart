@@ -1,0 +1,217 @@
+/// Kernels over one or two numeric columns. A missing value is NaN everywhere.
+namespace bchart.column
+
+pub const INF: f64 = std.f64.INFINITY
+
+/// `v` is neither NaN nor infinite (the exponent-free test LLVM turns into one compare).
+@inline
+pub fn finite(v: f64) -> bool { v.abs() < INF }
+
+/// Smallest and largest finite value of `xs` into `out[0]`, `out[1]`. With no finite value the
+/// result is `(+inf, -inf)`, which `lo > hi` detects. `above` skips values at or below it, so a
+/// log axis passes 0 and every other axis passes `-inf`.
+pub fn extent(xs: [f64], above: f64, mut out: [f64]) {
+    let lo: simd<f64, 2> = std.simd.f64x2.splat(INF)
+    let hi: simd<f64, 2> = std.simd.f64x2.splat(-INF)
+    let inf: simd<f64, 2> = std.simd.f64x2.splat(INF)
+    let floor: simd<f64, 2> = std.simd.f64x2.splat(above)
+    let n = xs.len()
+    let i: u64 = 0
+    while i + 2 <= n {
+        let v = std.simd.f64x2.load_slice(xs, i)
+        let ok = (v < inf) & (v > floor)
+        lo = std.simd.f64x2.select(ok & (v < lo), v, lo)
+        hi = std.simd.f64x2.select(ok & (v > hi), v, hi)
+        i += 2
+    }
+    let l = std.simd.f64x2.reduce_min(lo)
+    let h = std.simd.f64x2.reduce_max(hi)
+    while i < n {
+        let v = xs[i]
+        if v < INF && v > above {
+            if v < l { l = v }
+            if v > h { h = v }
+        }
+        i += 1
+    }
+    out[0] = l
+    out[1] = h
+}
+
+/// [[extent]] over the rows named by `idx`.
+pub fn extent_at(xs: [f64], idx: [u32], above: f64, mut out: [f64]) {
+    let l = INF
+    let h = -INF
+    for k in idx {
+        let v = xs[k.to_u64()]
+        if v < INF && v > above {
+            if v < l { l = v }
+            if v > h { h = v }
+        }
+    }
+    out[0] = l
+    out[1] = h
+}
+
+/// `dst[i] = xs[i] * a + b`.
+pub fn affine(xs: [f64], a: f64, b: f64, mut dst: [f32]) {
+    let n = std.num.min(xs.len(), dst.len())
+    for i in 0..n { dst[i] = (xs[i] * a + b).to_f32() }
+}
+
+/// `dst[k] = xs[idx[k]] * a + b`.
+pub fn affine_at(xs: [f64], idx: [u32], a: f64, b: f64, mut dst: [f32]) {
+    let n = std.num.min(idx.len(), dst.len())
+    for k in 0..n { dst[k] = (xs[idx[k].to_u64()] * a + b).to_f32() }
+}
+
+/// Interleaved positions: `dst[2i] = xs[i] * ax + bx`, `dst[2i + 1] = ys[i] * ay + by`.
+pub fn points(xs: [f64], ys: [f64], ax: f64, bx: f64, ay: f64, by: f64, mut dst: [f32]) {
+    let n = std.num.min(std.num.min(xs.len(), ys.len()), dst.len() / 2)
+    for i in 0..n {
+        dst[i * 2] = (xs[i] * ax + bx).to_f32()
+        dst[i * 2 + 1] = (ys[i] * ay + by).to_f32()
+    }
+}
+
+/// `points` for the rows in `idx`.
+pub fn points_at(xs: [f64], ys: [f64], idx: [u32], ax: f64, bx: f64, ay: f64, by: f64, mut dst: [f32]) {
+    let n = std.num.min(idx.len(), dst.len() / 2)
+    for k in 0..n {
+        let i = idx[k].to_u64()
+        dst[k * 2] = (xs[i] * ax + bx).to_f32()
+        dst[k * 2 + 1] = (ys[i] * ay + by).to_f32()
+    }
+}
+
+/// `dst[i] = ln(xs[i])`, NaN where `xs[i]` is not positive.
+pub fn ln(xs: [f64], mut dst: [f64]) {
+    let n = std.num.min(xs.len(), dst.len())
+    for i in 0..n {
+        let v = xs[i]
+        dst[i] = if v > 0.0 { v.ln() } else { std.f64.NAN }
+    }
+}
+
+/// `dst[i] = i + from`: the implicit x column of a category axis.
+pub fn iota(from: f64, mut dst: [f64]) {
+    for i in 0..dst.len() { dst[i] = from + i.to_f64() }
+}
+
+/// Every `stride`-th value of `src`, starting at `offset`.
+pub fn take_stride(src: [f64], offset: u64, stride: u64, mut dst: [f64]) {
+    let at = offset
+    for d in mut dst {
+        d = if at < src.len() { src[at] } else { std.f64.NAN }
+        at += stride
+    }
+}
+
+pub fn take_stride_f32(src: [f32], offset: u64, stride: u64, mut dst: [f64]) {
+    let at = offset
+    for d in mut dst {
+        d = if at < src.len() { src[at].to_f64() } else { std.f64.NAN }
+        at += stride
+    }
+}
+
+pub fn gather(xs: [f64], idx: [u32], mut dst: [f64]) {
+    let n = std.num.min(idx.len(), dst.len())
+    for k in 0..n { dst[k] = xs[idx[k].to_u64()] }
+}
+
+/// True when the finite values of `xs` never decrease.
+pub fn is_sorted(xs: [f64]) -> bool {
+    let prev = -INF
+    for v in xs {
+        if v < prev { return false }
+        if v == v { prev = v }
+    }
+    true
+}
+
+/// Writes the rows with `lo <= xs[row] <= hi` to `out` and returns how many. NaN rows match only
+/// when `keep_nan` is set.
+pub fn select_range(xs: [f64], lo: f64, hi: f64, keep_nan: bool, mut out: [u32]) -> u32 {
+    let n = std.num.min(xs.len(), out.len())
+    let k: u64 = 0
+    for i in 0..n {
+        let v = xs[i]
+        let hit = (v >= lo && v <= hi) || (keep_nan && v != v)
+        out[k] = i.to_u32()
+        if hit { k += 1 }
+        if k >= n { break }
+    }
+    k.to_u32()
+}
+
+/// [[select_range]] restricted to the rows in `idx`.
+pub fn select_range_at(xs: [f64], idx: [u32], lo: f64, hi: f64, keep_nan: bool, mut out: [u32]) -> u32 {
+    let k: u64 = 0
+    for r in idx {
+        let v = xs[r.to_u64()]
+        if (v >= lo && v <= hi) || (keep_nan && v != v) {
+            out[k] = r
+            k += 1
+        }
+    }
+    k.to_u32()
+}
+
+/// How a value picks the running total it is stacked on.
+///   0 samesign: positives on positives, negatives on negatives
+///   1 all:      everything on everything
+///   2 positive: only positives stack
+///   3 negative: only negatives stack
+pub const SAMESIGN: u32 = 0
+pub const ALL: u32 = 1
+pub const POSITIVE: u32 = 2
+pub const NEGATIVE: u32 = 3
+
+/// Stacks one series onto its group. `pos` and `neg` are the group's running totals and are
+/// updated; `base` and `top` get the two ends of each value. A NaN value leaves the totals alone.
+pub fn stack(xs: [f64], strategy: u32, mut pos: [f64], mut neg: [f64], mut base: [f64], mut top: [f64]) {
+    let n = xs.len()
+    for i in 0..n {
+        let v = xs[i]
+        if v != v {
+            base[i] = std.f64.NAN
+            top[i] = std.f64.NAN
+        } else if strategy == ALL {
+            let b = pos[i]
+            base[i] = b
+            top[i] = b + v
+            pos[i] = b + v
+        } else if v > 0.0 || (v == 0.0 && pos[i] != 0.0) {
+            let b = if strategy == NEGATIVE { 0.0 } else { pos[i] }
+            base[i] = b
+            top[i] = b + v
+            pos[i] = b + v
+        } else {
+            let b = if strategy == POSITIVE { 0.0 } else { neg[i] }
+            base[i] = b
+            top[i] = b + v
+            neg[i] = b + v
+        }
+    }
+}
+
+/// `out[i] = from[i] + (to[i] - from[i]) * t`: one frame of a batch transition.
+pub fn lerp(from: [f32], to: [f32], t: f32, mut out: [f32]) {
+    let n = std.num.min(std.num.min(from.len(), to.len()), out.len())
+    for i in 0..n { out[i] = from[i] + (to[i] - from[i]) * t }
+}
+
+/// Counts of `xs` in `out.len()` equal bins over `[lo, hi]`; the last bin includes `hi`.
+pub fn histogram(xs: [f64], lo: f64, hi: f64, mut out: [f64]) {
+    let bins = out.len()
+    for b in 0..bins { out[b] = 0.0 }
+    if bins == 0 || !(hi > lo) { return }
+    let k = bins.to_f64() / (hi - lo)
+    for v in xs {
+        if v >= lo && v <= hi {
+            let b = ((v - lo) * k).to_u64()
+            out[std.num.min(b, bins - 1)] += 1.0
+        }
+    }
+}

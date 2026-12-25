@@ -1,0 +1,99 @@
+namespace bchart.column
+
+priv fn naive_extent(xs: [f64], above: f64) -> (f64, f64) {
+    let l = INF
+    let h = -INF
+    for v in xs {
+        if v == v && v < INF && v > above {
+            if v < l { l = v }
+            if v > h { h = v }
+        }
+    }
+    (l, h)
+}
+
+priv fn arbitrary(mut t: std.Tape, max: u64) -> Vec<f64> {
+    let n = t.pick(max)
+    let xs: Vec<f64> = []
+    for _ in 0..n {
+        let r = t.pick(40)
+        if r == 0 {
+            xs.push(std.f64.NAN)
+        } else if r == 1 {
+            xs.push(INF)
+        } else if r == 2 {
+            xs.push(-INF)
+        } else {
+            xs.push(t.pick(20001).to_f64() / 10.0 - 1000.0)
+        }
+    }
+    xs
+}
+
+test "extent matches the naive scan" (seed: u64, mut t: std.Tape) {
+    let xs = arbitrary(mut t, 40)
+    let out: [f64; 2] = [0.0, 0.0]
+    extent(xs, -INF, mut out)
+    let want = naive_extent(xs, -INF)
+    assert out[0] == want.0 && out[1] == want.1
+    extent(xs, 0.0, mut out)
+    let pos = naive_extent(xs, 0.0)
+    assert out[0] == pos.0 && out[1] == pos.1
+}
+
+test "extent of nothing is inverted" {
+    let out: [f64; 2] = [0.0, 0.0]
+    extent([std.f64.NAN, std.f64.NAN, std.f64.NAN], -INF, mut out)
+    assert out[0] > out[1]
+}
+
+test "samesign stacking keeps signs apart and skips NaN" {
+    let pos: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let neg: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let base: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    let top: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    stack([1.0, -2.0, 3.0, 4.0], SAMESIGN, mut pos, mut neg, mut base, mut top)
+    stack([5.0, 6.0, std.f64.NAN, -1.0], SAMESIGN, mut pos, mut neg, mut base, mut top)
+    assert base[0] == 1.0 && top[0] == 6.0
+    assert base[1] == 0.0 && top[1] == 6.0
+    assert top[2] != top[2]
+    assert base[3] == 0.0 && top[3] == -1.0
+    stack([1.0, -1.0, 1.0, 1.0], SAMESIGN, mut pos, mut neg, mut base, mut top)
+    assert base[2] == 3.0 && top[2] == 4.0
+    assert base[1] == -2.0 && top[1] == -3.0
+}
+
+test "select_range agrees with a filter" (seed: u64, mut t: std.Tape) {
+    let xs = arbitrary(mut t, 30)
+    let out: Vec<u32> = Vec.filled(31, 0)
+    let k = select_range(xs, -200.0, 300.0, false, mut out)
+    let j: u64 = 0
+    for i in 0..xs.len() {
+        if xs[i] >= -200.0 && xs[i] <= 300.0 {
+            assert out[j].to_u64() == i
+            j += 1
+        }
+    }
+    assert k.to_u64() == j
+}
+
+test "is_sorted ignores gaps" {
+    assert is_sorted([1.0, std.f64.NAN, 2.0, 2.0])
+    assert !is_sorted([1.0, std.f64.NAN, 0.5])
+}
+
+test "histogram counts every value once" {
+    let out: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    histogram([0.0, 1.0, 2.5, 4.0, 4.0, std.f64.NAN, 9.0], 0.0, 4.0, mut out)
+    assert out[0] == 1.0 && out[1] == 1.0 && out[2] == 1.0 && out[3] == 2.0
+}
+
+test "points interleaves two scaled columns" {
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    let xs: [f64; 3] = [1.0, 2.0, 3.0]
+    let ys: [f64; 3] = [10.0, 20.0, 30.0]
+    points(xs, ys, 2.0, 1.0, -1.0, 5.0, mut out)
+    assert out[0] == 3.0 && out[1] == -5.0 && out[2] == 5.0 && out[3] == -15.0
+    points_at(xs, ys, [2u32, 0], 1.0, 0.0, 1.0, 0.0, mut out)
+    assert out[0] == 3.0 && out[1] == 30.0 && out[2] == 1.0 && out[3] == 10.0
+}

@@ -1,0 +1,39 @@
+/// Maps numeric columns to premultiplied colours.
+namespace bchart.color
+
+/// `0xAABBGGRR` with straight alpha to premultiplied.
+@overflow(wrap)
+pub fn premultiply(c: u32) -> u32 {
+    let a = c >> 24
+    let r = ((c & 255) * a + 127) / 255
+    let g = ((c >> 8 & 255) * a + 127) / 255
+    let b = ((c >> 16 & 255) * a + 127) / 255
+    a << 24 | b << 16 | g << 8 | r
+}
+
+/// Linear ramp: values in `[lo, hi]` pick from `ramp`; outside or NaN gets `other`.
+pub fn ramp(xs: [f64], lo: f64, hi: f64, colors: [u32], other: u32, mut out: [u32]) {
+    let n = std.num.min(xs.len(), out.len())
+    let last = colors.len() - 1
+    let k = if hi > lo { last.to_f64() / (hi - lo) } else { 0.0 }
+    for i in 0..n {
+        let v = xs[i]
+        out[i] = if v >= lo && v <= hi { colors[std.num.min(((v - lo) * k + 0.5).to_u64(), last)] } else { other }
+    }
+}
+
+/// Stepped scale: value `v` takes `colors[j]` for the first `j` with `v < edges[j]`, and the last
+/// colour past every edge. NaN gets `other`.
+pub fn steps(xs: [f64], edges: [f64], colors: [u32], other: u32, mut out: [u32]) {
+    let n = std.num.min(xs.len(), out.len())
+    for i in 0..n {
+        let v = xs[i]
+        let c = other
+        if v == v {
+            let j: u64 = 0
+            while j < edges.len() && v >= edges[j] { j += 1 }
+            c = colors[std.num.min(j, colors.len() - 1)]
+        }
+        out[i] = c
+    }
+}

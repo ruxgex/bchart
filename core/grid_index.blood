@@ -1,0 +1,109 @@
+/// Uniform-grid spatial index over points: hover and brush queries on millions of marks.
+/// `start[c]..start[c + 1]` lists the items of cell `c` inside `items`.
+namespace bchart.index
+
+@derive(Copy)
+pub struct Grid { x: f32, y: f32, cell: f32, nx: u64, ny: u64 }
+
+@inline
+priv fn axis_cell(v: f32, origin: f32, cell: f32, n: u64) -> u64 {
+    let c = (v - origin) / cell
+    if c <= 0.0 { 0 } else { std.num.min(c.to_u64(), n - 1) }
+}
+
+@inline
+priv fn cell_of(g: Grid, x: f32, y: f32) -> u64 {
+    axis_cell(y, g.y, g.cell, g.ny) * g.nx + axis_cell(x, g.x, g.cell, g.nx)
+}
+
+/// Counting sort of `xy` into cells. `start` needs `nx * ny + 1` entries, `items` one per point.
+/// NaN points are left out. Returns the number of indexed points.
+pub fn build(g: Grid, xy: [f32], mut start: [u32], mut items: [u32]) -> u32 {
+    let n = xy.len() / 2
+    let cells = g.nx * g.ny
+    for c in 0..cells + 1 { start[c] = 0 }
+    let total: u32 = 0
+    for i in 0..n {
+        let x = xy[i * 2]
+        let y = xy[i * 2 + 1]
+        if x == x && y == y {
+            start[cell_of(g, x, y) + 1] += 1
+            total += 1
+        }
+    }
+    for c in 0..cells { start[c + 1] += start[c] }
+    // Fill from the front while `start[c]` walks forward, then shift it back by one cell.
+    for i in 0..n {
+        let x = xy[i * 2]
+        let y = xy[i * 2 + 1]
+        if x == x && y == y {
+            let c = cell_of(g, x, y)
+            items[start[c].to_u64()] = i.to_u32()
+            start[c] += 1
+        }
+    }
+    let c = cells
+    while c > 0 {
+        start[c] = start[c - 1]
+        c -= 1
+    }
+    start[0] = 0
+    total
+}
+
+/// The topmost (highest-numbered) point within `radius` of `(x, y)` when `nearest` is false, or
+/// the closest one when true. `radii` holds a per-item radius to add, or is empty. -1 if none.
+pub fn query(
+    g: Grid, xy: [f32], start: [u32], items: [u32], radii: [f32], x: f32, y: f32, radius: f32, max_radius: f32, nearest: bool,
+) -> i32 {
+    let reach = radius + max_radius
+    let cx0 = axis_cell(x - reach, g.x, g.cell, g.nx)
+    let cx1 = axis_cell(x + reach, g.x, g.cell, g.nx)
+    let cy0 = axis_cell(y - reach, g.y, g.cell, g.ny)
+    let cy1 = axis_cell(y + reach, g.y, g.cell, g.ny)
+    let best: i32 = -1
+    let best_d: f32 = std.f32.INFINITY
+    for cy in cy0..cy1 + 1 {
+        for cx in cx0..cx1 + 1 {
+            let c = cy * g.nx + cx
+            for k in start[c].to_u64()..start[c + 1].to_u64() {
+                let i = items[k].to_u64()
+                let dx = xy[i * 2] - x
+                let dy = xy[i * 2 + 1] - y
+                let d = dx * dx + dy * dy
+                let r = if radii.len() > i { radii[i] + radius } else { reach }
+                if d <= r * r {
+                    if nearest {
+                        if d < best_d || (d == best_d && items[k].to_i32() > best) {
+                            best_d = d
+                            best = items[k].to_i32()
+                        }
+                    } else if items[k].to_i32() > best {
+                        best = items[k].to_i32()
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+/// Points inside the rectangle, unordered; returns how many were written to `out`.
+pub fn in_rect(g: Grid, xy: [f32], start: [u32], items: [u32], x0: f32, y0: f32, x1: f32, y1: f32, mut out: [u32]) -> u32 {
+    let n: u64 = 0
+    for cy in axis_cell(y0, g.y, g.cell, g.ny)..axis_cell(y1, g.y, g.cell, g.ny) + 1 {
+        for cx in axis_cell(x0, g.x, g.cell, g.nx)..axis_cell(x1, g.x, g.cell, g.nx) + 1 {
+            let c = cy * g.nx + cx
+            for k in start[c].to_u64()..start[c + 1].to_u64() {
+                let i = items[k].to_u64()
+                let x = xy[i * 2]
+                let y = xy[i * 2 + 1]
+                if x >= x0 && x <= x1 && y >= y0 && y <= y1 && n < out.len() {
+                    out[n] = items[k]
+                    n += 1
+                }
+            }
+        }
+    }
+    n.to_u32()
+}

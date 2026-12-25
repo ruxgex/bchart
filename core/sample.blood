@@ -1,0 +1,218 @@
+/// Reduces a long line to what its pixels can show, keeping its visual envelope.
+namespace bchart.sample
+
+/// M4 decimation of a line on the screen: of every run of points in one pixel column keeps the
+/// first, lowest, highest and last, which draws the same pixels as all of them. `xy` holds the
+/// points interleaved, with `ratio` pixels to a unit; `base` is 0 where columns divide x, 1 for y.
+/// `out` gets point numbers in ascending order, `std.u32.MAX` for a gap, and needs an entry per
+/// point. Returns the number of entries.
+pub fn m4(xy: [f32], ratio: f32, base: u64, mut out: [u32]) -> u32 {
+    let n = std.num.min(xy.len() / 2, out.len())
+    let other = 1 - base
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let v = xy[i * 2 + other]
+        let left = (xy[i * 2 + base] * ratio).floor()
+        if v != v || left != left {
+            if k > 0 && out[k - 1] != std.u32.MAX {
+                out[k] = std.u32.MAX
+                k += 1
+            }
+            i += 1
+            continue
+        }
+        let first = i
+        let lo = v
+        let hi = v
+        let lo_at = i
+        let hi_at = i
+        i += 1
+        while i < n {
+            let at = xy[i * 2 + base] * ratio
+            let w = xy[i * 2 + other]
+            if !(at >= left && at < left + 1.0 && w == w) { break }
+            if w < lo {
+                lo = w
+                lo_at = i
+            }
+            if w > hi {
+                hi = w
+                hi_at = i
+            }
+            i += 1
+        }
+        let last = i - 1
+        let a = std.num.min(lo_at, hi_at)
+        let b = std.num.max(lo_at, hi_at)
+        out[k] = first.to_u32()
+        k += 1
+        if a > first && a < last {
+            out[k] = a.to_u32()
+            k += 1
+        }
+        if b > first && b < last && b != a {
+            out[k] = b.to_u32()
+            k += 1
+        }
+        if last > first {
+            out[k] = last.to_u32()
+            k += 1
+        }
+    }
+    k.to_u32()
+}
+
+/// Largest-Triangle-Three-Buckets with the bucket boundaries ECharts uses. `frame` is the bucket
+/// width in rows. Returns the number of rows written to `out`.
+pub fn lttb(ys: [f64], frame: u64, mut out: [u32]) -> u32 {
+    let len = ys.len()
+    if len == 0 || out.len() == 0 { return 0 }
+    let k: u64 = 0
+    let cur: u64 = 0
+    out[k] = 0
+    k += 1
+    let i: u64 = 1
+    while i + 1 < len && k + 3 <= out.len() {
+        let next_from = std.num.min(i + frame, len - 1)
+        let next_to = std.num.min(i + frame * 2, len)
+        let avg_x = (next_from + next_to).to_f64() / 2.0
+        let avg_y = 0.0
+        let cnt: f64 = 0.0
+        for r in next_from..next_to {
+            let y = ys[r]
+            if y == y {
+                avg_y += y
+                cnt += 1.0
+            }
+        }
+        avg_y = if cnt > 0.0 { avg_y / cnt } else { 0.0 }
+        let to = std.num.min(i + frame, len)
+        let px = i.to_f64() - 1.0
+        let py = ys[cur]
+        let best = -1.0
+        let best_at = i
+        let first_nan = to
+        let nans: u64 = 0
+        for r in i..to {
+            let y = ys[r]
+            if y != y {
+                nans += 1
+                if first_nan == to { first_nan = r }
+            } else {
+                let area = ((px - avg_x) * (y - py) - (px - r.to_f64()) * (avg_y - py)).abs()
+                if area > best {
+                    best = area
+                    best_at = r
+                }
+            }
+        }
+        if nans > 0 && nans < to - i {
+            out[k] = std.num.min(first_nan, best_at).to_u32()
+            k += 1
+            best_at = std.num.max(first_nan, best_at)
+        }
+        out[k] = best_at.to_u32()
+        k += 1
+        cur = best_at
+        i += frame
+    }
+    if len > 1 && k < out.len() {
+        out[k] = (len - 1).to_u32()
+        k += 1
+    }
+    k.to_u32()
+}
+
+pub const AVERAGE: u32 = 0
+pub const SUM: u32 = 1
+pub const MIN: u32 = 2
+pub const MAX: u32 = 3
+
+/// Folds each run of `frame` rows into one value (`out_y`) placed at the run's middle row
+/// (`out_at`). A run of NaN stays NaN, but sums to 0. Returns the number of runs.
+pub fn fold(ys: [f64], frame: u64, how: u32, mut out_y: [f64], mut out_at: [u32]) -> u32 {
+    let n = ys.len()
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < n && k < out_y.len() && frame > 0 {
+        let end = std.num.min(i + frame, n)
+        let acc = if how == MIN { bchart.column.INF } else if how == MAX { -bchart.column.INF } else { 0.0 }
+        let cnt: f64 = 0.0
+        for r in i..end {
+            let v = ys[r]
+            if v == v {
+                cnt += 1.0
+                if how == MIN {
+                    if v < acc { acc = v }
+                } else if how == MAX {
+                    if v > acc { acc = v }
+                } else {
+                    acc += v
+                }
+            }
+        }
+        out_y[k] = if cnt == 0.0 && how != SUM { std.f64.NAN } else if how == AVERAGE { acc / cnt } else { acc }
+        out_at[k] = std.num.min(i + (end - i + 1) / 2, n - 1).to_u32()
+        k += 1
+        i = end
+    }
+    k.to_u32()
+}
+
+/// Union of bars per pixel column. Bar `i` spans `base[i]..top[i]` and is centred at
+/// `x * ax + bx`. `lo[c]`/`hi[c]` get column `c`'s extent in value units, NaN where no bar falls.
+/// An empty `xs` means `x = row`; an empty `base` means 0.
+pub fn bar_columns(xs: [f64], base: [f64], top: [f64], ax: f64, bx: f64, mut lo: [f64], mut hi: [f64]) {
+    let cols = lo.len()
+    for c in 0..cols {
+        lo[c] = bchart.column.INF
+        hi[c] = -bchart.column.INF
+    }
+    for i in 0..top.len() {
+        let t = top[i]
+        if t == t {
+            let x = if xs.len() == 0 { i.to_f64() } else { xs[i] }
+            let px = x * ax + bx
+            if px >= 0.0 && px < cols.to_f64() {
+                let c = px.to_u64()
+                let b = if base.len() == 0 { 0.0 } else { base[i] }
+                let l = if b < t { b } else { t }
+                let h = if b < t { t } else { b }
+                if l < lo[c] { lo[c] = l }
+                if h > hi[c] { hi[c] = h }
+            }
+        }
+    }
+    for c in 0..cols {
+        if lo[c] > hi[c] {
+            lo[c] = std.f64.NAN
+            hi[c] = std.f64.NAN
+        }
+    }
+}
+
+/// One candle per pixel column: open of the first row, close of the last, lowest low, highest
+/// high. `out` holds `[open, close, low, high]` per column, NaN where the column is empty.
+pub fn candle_columns(
+    xs: [f64], open: [f64], close: [f64], low: [f64], high: [f64],
+    ax: f64, bx: f64, mut out: [f64],
+) {
+    let cols = out.len() / 4
+    for c in 0..cols * 4 { out[c] = std.f64.NAN }
+    for i in 0..close.len() {
+        let x = if xs.len() == 0 { i.to_f64() } else { xs[i] }
+        let px = x * ax + bx
+        if close[i] == close[i] && px >= 0.0 && px < cols.to_f64() {
+            let c = px.to_u64() * 4
+            if out[c] != out[c] {
+                out[c] = open[i]
+                out[c + 2] = low[i]
+                out[c + 3] = high[i]
+            }
+            out[c + 1] = close[i]
+            if low[i] < out[c + 2] { out[c + 2] = low[i] }
+            if high[i] > out[c + 3] { out[c + 3] = high[i] }
+        }
+    }
+}

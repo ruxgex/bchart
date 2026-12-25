@@ -1,0 +1,738 @@
+/// Thick antialiased polylines, a great many at a time.
+///
+/// A line is a row of straight pieces, each of them cut across the direction it mostly runs in: what
+/// it covers are a few pixels in every column (or row) between its ends. What a column looks like
+/// depends on where in a pixel the line begins and on how steep the line is. All cases, to a sixteenth
+/// of a pixel, are worked out beforehand, so a column takes a few steps only.
+///
+/// Columns in which a line ends or turns take longer. What covers them is added up for a whole line
+/// first, piece by piece and cut off where a piece ends, so that nothing is painted twice.
+///
+/// The image is drawn in strips that fit into the cache.
+namespace bchart.strand
+
+/// The widest line in pixels.
+pub const WIDEST: f32 = 4.2
+/// Pixels in a column a line may reach.
+const CELLS: u64 = 8
+/// Where in a pixel a line can begin.
+const PHASES: u64 = 16
+/// Half a phase, with 16 fraction bits: columns begin at the nearest one.
+const NEAREST: i64 = 2048
+/// Degrees of steepness, and so of thickness.
+const DEPTHS: u64 = 32
+/// At 45 degrees a line is `sqrt(2)` times as thick as it is wide.
+const PER_DEPTH: f32 = 31.0 / 0.41421356
+const LOOKS: u64 = DEPTHS * PHASES * CELLS
+/// Pixels around a strip that nobody sees, so that lines do not have to end at its edge.
+const PAD: u64 = 32
+/// How far corners may stick out, in pixels.
+const FAR: f32 = 24.0
+/// Pieces are left out this many at a time if they lie beside a strip.
+const BLOCK: u64 = 16
+/// Pixels in a row of a strip with many colours; that it is always the same saves many checks.
+const ROW: u64 = 320
+/// Pixels in a strip with one colour.
+const STRIP: u64 = 150000
+/// Corners and ends that stick out from whole columns by less than this, in pixels, are drawn as such,
+/// and so are those of thin and faint lines that make a difference of less than [[INK]], in pixels of
+/// full strength.
+const CORNER: f32 = 0.25
+const END: f32 = 0.36
+const INK: f32 = 0.06
+/// Below this alpha, of 255, rounding shows in what a line covers.
+const FAINT: u64 = 32
+/// In how many ways it is rounded then.
+const TURNS: u64 = 4
+
+/// All lines, and how far every block of pieces reaches to the left and to the right.
+struct Lines { xy: [f32], reach: Vec<f32> }
+
+/// The part of the image that is being drawn, and how lines look. Points further away than `least`,
+/// `right` and `bottom` do not matter to it. Corners may stick out by `corner` and ends by `end`; if
+/// lines are `rough`, flat pieces need not fit exactly to steep ones.
+@derive(Copy)
+struct Strip { left: f32, w: f32, h: f32, width: f32, half: f32, limit: f32, least: f32, right: f32, bottom: f32, corner: f32, end: f32, rough: bool }
+
+/// What a line covers of the columns `from..to`, or rows if `steep`. In the first one it begins at
+/// `top`, with 16 fraction bits and counted from the padding; in each of the others `inc` later.
+/// `look` tells which of the [[profiles]] it has, and `tall` whether more than four pixels matter.
+/// `run` of 256 parts of the width of the columns are covered.
+@derive(Copy)
+struct Part { steep: bool, tall: bool, from: u64, to: u64, top: i64, inc: i64, look: u64, run: u32 }
+
+/// Which share of a pixel lies on the inner side of a straight cut: `c + u * column + v * cell`, where
+/// everything above 1 counts as 1 and everything below 0 as 0.
+@derive(Copy)
+struct Edge { c: f32, u: f32, v: f32 }
+/// Where a piece stops: at `end` or at `seam`, whichever comes later, but not behind `tip`. Seams that
+/// run along the line rather than across it are a `roof` above or a `floor` below it instead.
+@derive(Copy)
+struct Stop { end: Edge, seam: Edge, tip: Edge, roof: Edge, floor: Edge }
+/// Columns in which a line ends or turns; `narrow` if there is a roof or a floor, and `twice` if it does
+/// so at both ends of a piece.
+@derive(Copy)
+struct Zone { part: Part, narrow: bool, twice: bool, a: Stop, b: Stop }
+const NOWHERE: Edge = Edge { c: 1.0e9, u: 0.0, v: 0.0 }
+const EVERYWHERE: Edge = Edge { c: -1.0e9, u: 0.0, v: 0.0 }
+
+/// The way from one point to the next, and how far it is: 0 if both are the same, and less than that if
+/// one of them is missing.
+@derive(Copy)
+struct Way { x: f32, y: f32, far: f32 }
+const NO_WAY: Way = Way { x: 0.0, y: 0.0, far: -1.0 }
+
+@overflow(wrap)
+priv fn survey(xy: [f32]) -> Lines {
+    let n = xy.len() / 2
+    let reach: Vec<f32> = Vec.with_capacity<f32>(n / BLOCK * 2 + 2)
+    let b: u64 = 0
+    while b < n {
+        let lo: f32 = std.f32.INFINITY
+        let hi: f32 = 0.0 - std.f32.INFINITY
+        for p in b..std.num.min(b + BLOCK + 1, n) {
+            lo = lo.min(xy[p * 2])
+            hi = hi.max(xy[p * 2])
+        }
+        reach.push(lo)
+        reach.push(hi)
+        b += BLOCK
+    }
+    Lines { xy: xy, reach: reach }
+}
+
+/// Unlike the methods of numbers, these do not look after NaN, which takes much longer.
+@inline(always)
+priv fn low(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+@inline(always)
+priv fn high(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+@inline(always) @overflow(wrap)
+priv fn way(xy: [f32], p: u64) -> Way {
+    let x = xy[p * 2 + 2] - xy[p * 2]
+    let y = xy[p * 2 + 3] - xy[p * 2 + 1]
+    let far = (x * x + y * y).sqrt()
+    // Neither NaN nor infinite.
+    if !(far < 1.0e18) { return NO_WAY }
+    Way { x: x, y: y, far: if far < 0.0001 { 0.0 } else { far } }
+}
+
+/// The first way that leads somewhere, from point `p` on.
+priv fn way_on(xy: [f32], p: u64, to: u64) -> Way {
+    for q in p..to {
+        if q + 1 >= to { break }
+        let w = way(xy, q)
+        if w.far != 0.0 { return w }
+    }
+    NO_WAY
+}
+
+/// The last way that led somewhere, up to point `p`.
+priv fn way_back(xy: [f32], p: u64, from: u64) -> Way {
+    let q = p
+    while q > from {
+        q -= 1
+        let w = way(xy, q)
+        if w.far != 0.0 { return w }
+    }
+    NO_WAY
+}
+
+/// Whether a line turns so little between two ways, or is so thin, that its pieces may be cut between
+/// two columns.
+@inline(always)
+priv fn is_smooth(a: Way, b: Way, s: Strip) -> bool {
+    let turn = (a.x * b.y - a.y * b.x).abs()
+    let along = a.x * b.x + a.y * b.y
+    along > 0.0 && turn * s.half <= s.corner * (a.far * b.far + along) && (s.rough || (a.y.abs() > a.x.abs()) == (b.y.abs() > b.x.abs()))
+}
+
+/// A cut through `(x, y)`, across the direction `(u, v)` and `beyond` further on in it.
+@inline
+priv fn edge_at(x: f32, y: f32, u: f32, v: f32, beyond: f32) -> Edge {
+    let k = 1.0 / (u.abs() + v.abs())
+    Edge { c: 0.5 + (beyond - u * (0.5 - x) - v * (0.5 - y)) * k, u: 0.0 - u * k, v: 0.0 - v * k }
+}
+
+/// How a piece of the length `far` ends in `(x, y)`, which it reaches in the direction `(u, v)`; the
+/// line goes on in the direction of `next`. Also tells how many columns before and behind this point
+/// it concerns.
+priv fn stop_at(x: f32, y: f32, u: f32, v: f32, far: f32, next: Way, s: Strip) -> (Stop, f32, f32) {
+    let end = edge_at(x, y, u, v, 0.0)
+    let side = v.abs() * s.half
+    if next.far < 0.0 { return (Stop { end: end, seam: EVERYWHERE, tip: NOWHERE, roof: NOWHERE, floor: NOWHERE }, side, side) }
+    // Halfway between both directions, and towards the outer side of the corner. Their lengths are
+    // twice the cosine and twice the sine of half the angle by which the line turns.
+    let mx = u + next.x
+    let my = v + next.y
+    let ox = u - next.x
+    let oy = v - next.y
+    let half_cos = (mx * mx + my * my).sqrt() * 0.5
+    let twice_sin = high((ox * ox + oy * oy).sqrt(), 1.0e-6)
+    let seam = if half_cos > 0.001 { edge_at(x, y, mx, my, 0.0) } else { end }
+    let out = ox.abs() / twice_sin * s.half
+    // The other piece lies over this one up to the inner corner, unless it is shorter.
+    let back = high(side, low(out / high(half_cos, 1.0e-6), (if u > 0.0 { 0.0 - next.x } else { next.x }) * next.far + next.y.abs() * s.half))
+    let stop = Stop { end: end, seam: seam, tip: NOWHERE, roof: NOWHERE, floor: NOWHERE }
+    // Two pieces that reach the inner corner lie side by side from there to the outer one. Shorter
+    // ones are drawn up to their ends, where they may cover each other.
+    if low(far, next.far) * half_cos >= twice_sin * s.half * 0.5 {
+        stop.end = EVERYWHERE
+        if seam.v.abs() > seam.u.abs() {
+            stop.seam = NOWHERE
+            if seam.v > 0.0 { stop.roof = seam } else { stop.floor = seam }
+        }
+    }
+    if half_cos * s.limit >= 1.0 { return (stop, back, high(side, out / half_cos)) }
+    stop.tip = edge_at(x, y, ox, oy, twice_sin * s.half * half_cos)
+    (stop, back, side)
+}
+
+@inline(always)
+priv fn is_narrow(s: Stop) -> bool { s.roof.v != 0.0 || s.floor.v != 0.0 }
+
+/// Leaves out the columns in which a line is not even near the strip. `most` is the last possible `top`.
+@overflow(wrap)
+priv fn within(part: Part, most: i64) -> Part {
+    let n = (part.to - part.from).to_i64()
+    let inc = part.inc
+    let skip: i64 = 0
+    if part.top < 0 { skip = if inc > 0 { (inc - 1 - part.top) / inc } else { n } }
+    if part.top > most { skip = if inc < 0 { (part.top - most - inc - 1) / (0 - inc) } else { n } }
+    let out = part
+    if skip >= n {
+        out.to = part.from
+        return out
+    }
+    let top = part.top + skip * inc
+    let left = n - skip
+    let last = top + (left - 1) * inc
+    if last > most { left = (most - top) / inc + 1 }
+    if last < 0 { left = top / (0 - inc) + 1 }
+    out.from = part.from + skip.to_u64()
+    out.to = out.from + left.to_u64()
+    out.top = top
+    out
+}
+
+/// A piece of a line, cut into columns. It runs from `(ua, va)` to `(ub, vb)`, where `ua` is smaller
+/// than `ub`; `back` if the line comes the other way. Its highest point in a column is at
+/// `origin + slope * middle of the column`. There are `lim` columns and `most` is the last possible `top`.
+@derive(Copy)
+struct Piece { ua: f32, va: f32, ub: f32, vb: f32, back: bool, origin: f32, slope: f32, lim: f32, most: i64, model: Part }
+
+@inline(always) @overflow(wrap)
+priv fn piece(s: Strip, x0: f32, y0: f32, x1: f32, y1: f32, way: Way) -> Piece {
+    let steep = way.y.abs() > way.x.abs()
+    let u0 = if steep { y0 } else { x0 }
+    let v0 = if steep { x0 } else { y0 }
+    let u1 = if steep { y1 } else { x1 }
+    let v1 = if steep { x1 } else { y1 }
+    let back = u1 < u0
+    let k = 1.0 / (if steep { way.y } else { way.x })
+    let slope = (if steep { way.x } else { way.y }) * k
+    // How much thicker than wide the line is in a column.
+    let depth = way.far * k.abs()
+    let tall = s.width * depth + slope.abs()
+    // The nearer end is the more exact one.
+    let near_0 = u0.abs() < u1.abs()
+    Piece {
+        ua: if back { u1 } else { u0 }, va: if back { v1 } else { v0 }, ub: if back { u0 } else { u1 }, vb: if back { v0 } else { v1 }, back: back,
+        origin: (if near_0 { v0 - u0 * slope } else { v1 - u1 * slope }) - tall * 0.5 + PAD.to_f32(), slope: slope, lim: if steep { s.h } else { s.w },
+        most: ((if steep { s.w } else { s.h }).to_i32().to_i64() + (PAD * 2 - CELLS).to_i64()) << 16,
+        model: Part {
+            steep: steep, tall: tall > 3.2, from: 0, to: 0, top: 0, inc: (slope * 65536.0).to_i32().to_i64(), run: 256,
+            look: std.num.min(((depth - 1.0) * PER_DEPTH + 0.5).to_i32().to_u64(), DEPTHS - 1) * PHASES * CELLS,
+        },
+    }
+}
+
+/// What it covers of the columns `lo..hi`; the first of them is looked at in `middle`.
+@inline(always) @overflow(wrap)
+priv fn columns(p: Piece, lo: f32, hi: f32, middle: f32) -> Part {
+    let out = p.model
+    let from = high(lo, 0.0)
+    let to = low(hi, p.lim)
+    if !(from < to) { return out }
+    out.from = from.to_i32().to_u64()
+    out.to = to.to_i32().to_u64()
+    // Lines may be so far away that the number would not fit.
+    out.top = high(low((p.origin + (from + middle) * p.slope) * 65536.0, 1.0e15), -1.0e15).to_i64() + NEAREST
+    let end = out.top + out.inc * (out.to - out.from - 1).to_i64()
+    if out.top < 0 || end < 0 || out.top > p.most || end > p.most { within(out, p.most) } else { out }
+}
+
+/// A direction as seen by a piece, which counts columns to the right or down.
+priv fn towards(way: Way, steep: bool, ahead: bool) -> Way {
+    let k = if way.far > 0.0 { (if ahead { 1.0 } else { -1.0 }) / way.far } else { 0.0 }
+    Way { x: (if steep { way.y } else { way.x }) * k, y: (if steep { way.x } else { way.y }) * k, far: way.far }
+}
+
+/// Adds what can be seen of a piece that has a loose end or a corner: the line comes from `last`, then
+/// goes along `here`, and on to `next`.
+@overflow(wrap)
+priv fn finish(p: Piece, last: Way, here: Way, next: Way, s: Strip, mut parts: Vec<Part>, mut zones: Vec<Zone>) {
+    let steep = p.model.steep
+    let there = towards(here, steep, !p.back)
+    let a = if p.back { next } else { last }
+    let b = if p.back { last } else { next }
+    let open_a = a.far < 0.0
+    let open_b = b.far < 0.0
+    let flush = there.y.abs() * s.half <= s.end
+    let smooth_a = if open_a { flush } else { is_smooth(a, here, s) }
+    let smooth_b = if open_b { flush } else { is_smooth(here, b, s) }
+    if smooth_a && smooth_b {
+        // At a loose end only columns that are covered as a whole belong to the piece.
+        let first = if open_a { p.ua.floor() + 1.0 } else { (p.ua - 0.5).ceil() }
+        let behind = if open_b { p.ub.ceil() - 1.0 } else { (p.ub - 0.5).ceil() }
+        let whole = columns(p, first, behind, 0.5)
+        if whole.from < whole.to { parts.push(whole) }
+        // What is covered of the column in which it lies. A short line may begin and end in the same one.
+        let once = open_a && open_b && behind < first
+        for e in 0u64..2 {
+            if !(if e == 0 { open_a } else { open_b && !once }) { continue }
+            let at = if e == 0 { first - 1.0 } else { behind }
+            let lo = high(at, p.ua)
+            let hi = low(at + 1.0, p.ub)
+            if !(lo < hi && at >= 0.0) { continue }
+            let part = columns(p, at, at + 1.0, (lo + hi) * 0.5 - at)
+            part.run = ((hi - lo) * 256.0 + 0.5).to_i32().to_u32()
+            if part.from < part.to { parts.push(part) }
+        }
+        return
+    }
+    let whole_stop = Stop { end: NOWHERE, seam: NOWHERE, tip: NOWHERE, roof: NOWHERE, floor: NOWHERE }
+    let stop_a = whole_stop
+    let stop_b = whole_stop
+    let first = (p.ua - 0.5).ceil()
+    let behind = (p.ub - 0.5).ceil()
+    let outer_a = first
+    let outer_b = behind
+    if open_a || !smooth_a {
+        let (stop, inner, outer) = stop_at(p.ua, p.va, 0.0 - there.x, 0.0 - there.y, here.far, towards(a, steep, p.back), s)
+        stop_a = stop
+        first = (p.ua + inner).ceil()
+        outer_a = (p.ua - outer).floor()
+    }
+    if open_b || !smooth_b {
+        let (stop, inner, outer) = stop_at(p.ub, p.vb, there.x, there.y, here.far, towards(b, steep, !p.back), s)
+        stop_b = stop
+        behind = (p.ub - inner).floor()
+        outer_b = (p.ub + outer).ceil()
+    }
+    if first <= behind {
+        let whole = columns(p, first, behind, 0.5)
+        if whole.from < whole.to { parts.push(whole) }
+        let one = columns(p, outer_a, first, 0.5)
+        if one.from < one.to { zones.push(Zone { part: one, narrow: is_narrow(stop_a), twice: false, a: stop_a, b: whole_stop }) }
+        let other = columns(p, behind, outer_b, 0.5)
+        if other.from < other.to { zones.push(Zone { part: other, narrow: is_narrow(stop_b), twice: false, a: stop_b, b: whole_stop }) }
+    } else {
+        let all = columns(p, outer_a, outer_b, 0.5)
+        if all.from < all.to { zones.push(Zone { part: all, narrow: is_narrow(stop_a) || is_narrow(stop_b), twice: true, a: stop_a, b: stop_b }) }
+    }
+}
+
+/// Finds out what the line with the points `from..to` covers of a strip. Points that are NaN or
+/// infinite leave a gap.
+@overflow(wrap)
+priv fn trace(lines: Lines, from: u64, to: u64, s: Strip, mut parts: Vec<Part>, mut zones: Vec<Zone>) {
+    let xy = lines.xy
+    parts.clear()
+    zones.clear()
+    // The way up to the point, from there on, and whether there is no corner in between.
+    let last = NO_WAY
+    let here = NO_WAY
+    let smooth = false
+    let fresh = true
+    let p = from
+    while p + 1 < to {
+        if p % BLOCK == 0 || p == from {
+            let b = p / BLOCK * 2
+            if lines.reach[b] - s.left > s.right || lines.reach[b + 1] - s.left < s.least {
+                p = (p / BLOCK + 1) * BLOCK
+                fresh = true
+                continue
+            }
+        }
+        let i = p * 2
+        p += 1
+        let x0 = xy[i] - s.left
+        let y0 = xy[i + 1]
+        let x1 = xy[i + 2] - s.left
+        let y1 = xy[i + 3]
+        if (x0 < s.least && x1 < s.least) || (x0 > s.right && x1 > s.right) || (y0 < s.least && y1 < s.least) || (y0 > s.bottom && y1 > s.bottom) {
+            fresh = true
+            continue
+        }
+        if fresh {
+            here = way(xy, p - 1)
+            if here.far <= 0.0 { continue }
+            last = way_back(xy, p - 1, from)
+            smooth = last.far > 0.0 && is_smooth(last, here, s)
+        }
+        let then = if p + 1 < to { way(xy, p) } else { NO_WAY }
+        let next = if then.far == 0.0 { way_on(xy, p + 1, to) } else { then }
+        let on = next.far > 0.0 && is_smooth(here, next, s)
+        let it = piece(s, x0, y0, x1, y1, here)
+        if smooth && on {
+            // Columns whose middle the line runs through belong to this piece.
+            let whole = columns(it, (it.ua - 0.5).ceil(), (it.ub - 0.5).ceil(), 0.5)
+            if whole.from < whole.to { parts.push(whole) }
+        } else {
+            finish(it, last, here, next, s, mut parts, mut zones)
+        }
+        last = here
+        here = then
+        smooth = on
+        fresh = then.far <= 0.0
+    }
+}
+
+/// The integral of a slope from 0 to 1 that begins at 0.
+priv fn ramp(z: f32) -> f32 { if z <= 0.0 { 0.0 } else if z < 1.0 { z * z * 0.5 } else { z - 0.5 } }
+
+/// How much of a pixel lies above an edge that runs through its column with this rise, in the middle
+/// of the column at `z`, counted from the upper side of the pixel.
+priv fn above(z: f32, rise: f32) -> f32 {
+    if rise < 0.01 { return z.max(0.0).min(1.0) }
+    (ramp(z + rise * 0.5) - ramp(z - rise * 0.5)) / rise
+}
+
+/// How much of each pixel is covered, for every column a line of this width can fill: [[CELLS]] pixels
+/// for each phase, [[PHASES]] phases for each depth. After all of these comes how much of each lies
+/// below the upper edge, and then how much lies above the lower one.
+priv fn profiles(width: f32) -> Vec<f32> {
+    let out: Vec<f32> = Vec.filled(LOOKS * 3, 0.0)
+    for d in 0..DEPTHS {
+        let depth = 1.0 + d.to_f32() / PER_DEPTH
+        let rise = (depth * depth - 1.0).max(0.0).sqrt()
+        for f in 0..PHASES {
+            for q in 0..CELLS {
+                let top = f.to_f32() / PHASES.to_f32() + rise * 0.5 - q.to_f32()
+                let at = (d * PHASES + f) * CELLS + q
+                out[LOOKS + at] = 1.0 - above(top, rise)
+                out[LOOKS * 2 + at] = above(top + width * depth, rise)
+                out[at] = (out[LOOKS + at] + out[LOOKS * 2 + at] - 1.0).max(0.0)
+            }
+        }
+    }
+    out
+}
+
+/// Which share of four pixels below each other, `rows` further down than `row`, lies before an edge.
+@inline(always)
+priv fn shares(e: Edge, column: f32, row: f32, rows: simd<f32, 4>) -> simd<f32, 4> {
+    std.simd.f32x4.splat(e.c + e.u * column + e.v * row) + std.simd.f32x4.splat(e.v) * rows
+}
+
+/// Which share of them lies before a stop.
+@inline(always)
+priv fn inside(s: Stop, column: f32, row: f32, rows: simd<f32, 4>) -> simd<f32, 4> {
+    let zero: simd<f32, 4> = std.simd.f32x4.splat(0.0)
+    let one: simd<f32, 4> = std.simd.f32x4.splat(1.0)
+    let up_to = std.simd.f32x4.max(shares(s.end, column, row, rows), shares(s.seam, column, row, rows))
+    std.simd.f32x4.max(std.simd.f32x4.min(std.simd.f32x4.min(up_to, shares(s.tip, column, row, rows)), one), zero)
+}
+
+/// Adds what a line covers of the columns in which it ends or turns to `mask`, where rows are
+/// `across` wide.
+@inline(always) @overflow(wrap)
+priv fn cover(zones: Vec<Zone>, covers: Vec<f32>, across: u64, mut mask: Vec<f32>) {
+    let one: simd<f32, 4> = std.simd.f32x4.splat(1.0)
+    let zero: simd<f32, 4> = std.simd.f32x4.splat(0.0)
+    for z in zones {
+        let part = z.part
+        let top = part.top
+        let aside = if part.steep { 1 } else { across }
+        let line = if part.steep { (part.from + PAD) * across } else { part.from + PAD }
+        for c in part.from..part.to {
+            let first = (top >> 16).to_u64()
+            for g in 0..(if part.tall { 2u64 } else { 1 }) {
+                let start = (g * 4).to_f32()
+                let rows: simd<f32, 4> = std.simd.f32x4.from_array([start, start + 1.0, start + 2.0, start + 3.0])
+                let column = c.to_i32().to_f32()
+                let row = first.to_i32().to_f32() - PAD.to_f32()
+                let share = inside(z.a, column, row, rows)
+                if z.twice { share = std.simd.f32x4.max(share + inside(z.b, column, row, rows) - one, zero) }
+                let look = part.look + (top >> 12 & 15).to_u64() * CELLS + g * 4
+                let ink = std.simd.f32x4.load_slice(covers, look)
+                if z.narrow {
+                    let roof = std.simd.f32x4.min(shares(z.a.roof, column, row, rows), shares(z.b.roof, column, row, rows))
+                    let floor = std.simd.f32x4.min(shares(z.a.floor, column, row, rows), shares(z.b.floor, column, row, rows))
+                    ink = std.simd.f32x4.max(std.simd.f32x4.min(std.simd.f32x4.load_slice(covers, look + LOOKS), roof) + std.simd.f32x4.min(std.simd.f32x4.load_slice(covers, look + LOOKS * 2), floor) - one, zero)
+                }
+                let at = line + (first + g * 4) * aside
+                ink = ink * share
+                for q in 0u64..4 { mask[at + q * aside] += std.simd.f32x4.lane(ink, q) }
+            }
+            top += part.inc
+            line += if part.steep { across } else { 1 }
+        }
+    }
+}
+
+/// Adds lines of one colour, painted at `alpha`, to a density field of `w * h` cells; see
+/// [[bchart.splat]]. Line `r` has the points `start[r]..start[r + 1]` of `xy`; `rows` tells which
+/// lines to paint. Corners stick out up to `limit` times as far as the line is wide, or else are cut off.
+@overflow(wrap)
+pub fn splat(mut acc: [i16], w: u64, h: u64, xy: [f32], start: [u32], rows: [u32], width: f32, limit: f32, alpha: f32, lighter: bool) {
+    if !(width > 0.0 && width <= WIDEST) { return }
+    let covers = profiles(width)
+    let looks: Vec<i16> = []
+    for i in 0..LOOKS { looks.push(bchart.splat.step(covers[i] * alpha, lighter)) }
+    // The same for whatever share of a pixel is covered.
+    let steps: Vec<i16> = []
+    for i in 0u64..257 { steps.push(bchart.splat.step(i.to_f32() / 256.0 * alpha, lighter)) }
+    let lines = survey(xy)
+    let parts: Vec<Part> = []
+    let zones: Vec<Zone> = []
+    // Columns one after the other for the flat pieces, then rows for the steep ones: this way the
+    // pixels of a column always lie side by side.
+    let room = std.num.min(std.num.max(STRIP / (h + PAD * 2), 64), w)
+    let down = h + PAD * 2
+    let across = room + PAD * 2
+    let steeps = room * down
+    let field: Vec<i16> = Vec.filled(steeps + down * across, 0)
+    let mask: Vec<f32> = Vec.filled(down * across, 0.0)
+    let left: u64 = 0
+    while left < w {
+        let span = std.num.min(room, w - left)
+        let strip = seen_at(strip_at(left, span, h, width, limit), alpha)
+        for r in rows {
+            let i = r.to_u64()
+            trace(lines, start[i].to_u64(), start[i + 1].to_u64(), strip, mut parts, mut zones)
+            for part in parts {
+                let stride = if part.steep { across } else { down }
+                let at = if part.steep { steeps + (part.from + PAD) * across } else { part.from * down }
+                let top = part.top
+                if part.run == 256 {
+                    for _ in part.from..part.to {
+                        let d = at + (top >> 16).to_u64()
+                        let look = std.simd.i16x8.load_slice(looks, part.look + (top >> 12 & 15).to_u64() * CELLS)
+                        std.simd.i16x8.store_slice(std.simd.i16x8.sat_add(std.simd.i16x8.load_slice(field, d), look), mut field, d)
+                        top += part.inc
+                        at += stride
+                    }
+                } else {
+                    let d = at + (top >> 16).to_u64()
+                    for q in 0..CELLS {
+                        let share = covers[part.look + (top >> 12 & 15).to_u64() * CELLS + q] * part.run.to_i32().to_f32()
+                        field[d + q] = field[d + q].saturating_add(steps[(share + 0.5).to_i32().to_u64()])
+                    }
+                }
+            }
+            if zones.len() == 0 { continue }
+            cover(zones, covers, across, mut mask)
+            for z in zones {
+                let part = z.part
+                let aside = if part.steep { 1 } else { across }
+                let line = if part.steep { (part.from + PAD) * across } else { part.from + PAD }
+                let top = part.top
+                for _ in part.from..part.to {
+                    let at = line + (top >> 16).to_u64() * aside
+                    for _ in 0..(if part.tall { CELLS } else { 4 }) {
+                        let share = mask[at]
+                        if share > 0.0 {
+                            mask[at] = 0.0
+                            field[steeps + at] = field[steeps + at].saturating_add(steps[(low(share, 1.0) * 256.0 + 0.5).to_i32().to_u64()])
+                        }
+                        at += aside
+                    }
+                    top += part.inc
+                    line += if part.steep { across } else { 1 }
+                }
+            }
+        }
+        let y0: u64 = 0
+        while y0 < h {
+            let y1 = std.num.min(y0 + 32, h)
+            for x in 0..span {
+                for y in y0..y1 {
+                    let sum = field[x * down + PAD + y].to_i32() + field[steeps + (y + PAD) * across + PAD + x].to_i32()
+                    if sum != 0 { acc[y * w + left + x] = std.num.min(acc[y * w + left + x].to_i32() + sum, 32767).to_i16() }
+                }
+            }
+            y0 = y1
+        }
+        left += span
+        if left < w { for i in 0..field.len() { field[i] = 0 } }
+    }
+}
+
+priv fn strip_at(left: u64, span: u64, h: u64, width: f32, limit: f32) -> Strip {
+    let half = width * 0.5
+    let margin = low(half * high(limit, 1.0) + 1.0, FAR)
+    Strip {
+        left: left.to_f32(), w: span.to_f32(), h: h.to_f32(), width: width, half: half, limit: limit,
+        least: 0.0 - margin, right: span.to_f32() + margin, bottom: h.to_f32() + margin, corner: CORNER, end: END, rough: false,
+    }
+}
+
+/// The same for lines of a certain opacity.
+@inline
+priv fn seen_at(strip: Strip, alpha: f32) -> Strip {
+    let out = strip
+    let ink = strip.half * alpha
+    out.corner = high(CORNER, INK / high(ink, 0.001))
+    out.end = high(END, out.corner)
+    out.rough = ink * strip.half < INK * 2.0
+    out
+}
+
+/// A colour as `rb` and `ag`: red and blue, alpha (opaque) and green. `up`, for two channels as well,
+/// is what is added before the fraction, of 256 parts, is cut off.
+@derive(Copy)
+struct Ink { rb: simd<u32, 4>, ag: simd<u32, 4>, up: simd<u32, 4> }
+
+/// `ink` over `d`, four pixels at once, with `a` of 256 parts of `ink`.
+@inline(always) @overflow(wrap)
+priv fn over4(d: simd<u32, 4>, a: simd<u32, 4>, ink: Ink) -> simd<u32, 4> {
+    let m: simd<u32, 4> = std.simd.u32x4.splat(0x00ff00ff)
+    let e: simd<u32, 4> = std.simd.u32x4.splat(8)
+    let k = std.simd.u32x4.splat(256) - a
+    ((((d & m) * k + ink.rb * a + ink.up) >> e) & m) | (((d >> e & m) * k + ink.ag * a + ink.up) & ~m)
+}
+
+/// [[over4]] for four pixels below each other.
+@inline(always) @overflow(wrap)
+priv fn over_column(mut cells: [u32], a: simd<u32, 4>, ink: Ink) {
+    let new = over4(std.simd.u32x4.from_array([cells[0], cells[ROW], cells[ROW * 2], cells[ROW * 3]]), a, ink)
+    cells[0] = std.simd.u32x4.lane(new, 0)
+    cells[ROW] = std.simd.u32x4.lane(new, 1)
+    cells[ROW * 2] = std.simd.u32x4.lane(new, 2)
+    cells[ROW * 3] = std.simd.u32x4.lane(new, 3)
+}
+
+/// Takes four numbers below each other out of a mask.
+@inline(always) @overflow(wrap)
+priv fn take_column(mut cells: [f32]) -> simd<f32, 4> {
+    let out = std.simd.f32x4.from_array([cells[0], cells[ROW], cells[ROW * 2], cells[ROW * 3]])
+    cells[0] = 0.0
+    cells[ROW] = 0.0
+    cells[ROW * 2] = 0.0
+    cells[ROW * 3] = 0.0
+    out
+}
+
+/// `strength` parts of what is covered, as whole numbers: adding 2^23 leaves them in the low bits.
+/// Unlike a conversion this is done for all lanes at once.
+@inline(always) @overflow(wrap)
+priv fn share_of(covered: simd<f32, 4>, strength: f32, up: f32) -> simd<u32, 4> {
+    let sum = std.simd.f32x4.min(covered, std.simd.f32x4.splat(1.0)) * std.simd.f32x4.splat(strength) + std.simd.f32x4.splat(up - 0.5)
+    let xs: [f32; 4] = std.simd.f32x4.to_array(std.simd.f32x4.max(sum, std.simd.f32x4.splat(0.0)) + std.simd.f32x4.splat(8388608.0))
+    std.simd.u32x4.from_array([xs[0].to_bits(), xs[1].to_bits(), xs[2].to_bits(), xs[3].to_bits()]) & std.simd.u32x4.splat(0x1ff)
+}
+
+/// Paints lines over each other into an image of premultiplied RGBA8 words, which is empty at the
+/// start. `colors` has one for each of `rows`, with straight alpha.
+///
+/// The lines take turns in rounding up and down. If all did the same, a great many lines that can
+/// hardly be seen would add up to a wrong colour, or to none at all.
+@overflow(wrap)
+pub fn paint(mut dst: [u32], w: u64, h: u64, xy: [f32], start: [u32], rows: [u32], colors: [u32], width: f32, limit: f32) {
+    if !(width > 0.0 && width <= WIDEST) { return }
+    let covers = profiles(width)
+    // How much of a line's colour each pixel gets, of 256 parts, for every alpha there is.
+    let shares: Vec<u32> = []
+    let known: Vec<u32> = Vec.filled(256, 0)
+    for c in colors {
+        let alpha = (c >> 24).to_u64()
+        if known[alpha] != 0 { continue }
+        known[alpha] = (shares.len() / LOOKS + 1).to_u32()
+        let turns = if alpha < FAINT { TURNS } else { 1 }
+        for t in 0..turns {
+            let up = (t.to_f32() + 0.5) / turns.to_f32()
+            for i in 0..LOOKS { shares.push((covers[i] * alpha.to_f32() * (256.0 / 255.0) + up).to_u32()) }
+        }
+    }
+    let lines = survey(xy)
+    let parts: Vec<Part> = []
+    let zones: Vec<Zone> = []
+    let room = ROW - PAD * 2
+    let image: Vec<u32> = Vec.filled(ROW * (h + PAD * 2), 0)
+    let mask: Vec<f32> = Vec.filled(ROW * (h + PAD * 2), 0.0)
+    let left: u64 = 0
+    while left < w {
+        let span = std.num.min(room, w - left)
+        let strip = strip_at(left, span, h, width, limit)
+        for n in 0..std.num.min(rows.len(), colors.len()) {
+            let i = rows[n].to_u64()
+            let c = colors[n]
+            let alpha = (c >> 24).to_u64()
+            // Multiples of these two parts of 2^32 are spread as evenly as possible.
+            let turn = if alpha < FAINT { (n.to_u32() * 0x91e10da5 >> 30).to_u64() } else { 0 }
+            let sheet = ((known[alpha] - 1).to_u64() + turn) * LOOKS
+            let ink = Ink {
+                rb: std.simd.u32x4.splat(c & 0x00ff00ff), ag: std.simd.u32x4.splat((c >> 8 & 0xff) | 0x00ff0000),
+                up: std.simd.u32x4.splat((n.to_u32() * 0xc13fa9a9 >> 24) * 0x00010001),
+            }
+            trace(lines, start[i].to_u64(), start[i + 1].to_u64(), seen_at(strip, alpha.to_f32() / 255.0), mut parts, mut zones)
+            for part in parts {
+                let aside = if part.steep { 1 } else { ROW }
+                let at = if part.steep { (part.from + PAD) * ROW } else { part.from + PAD }
+                let base = sheet + part.look
+                let run: simd<u32, 4> = std.simd.u32x4.splat(part.run)
+                for g in 0..(if part.tall { 2u64 } else { 1 }) {
+                    let top = part.top
+                    let looks: [u32] = shares[base + g * 4..base + PHASES * CELLS]
+                    let to = at + g * 4 * aside
+                    if part.run != 256 {
+                        let look = std.simd.u32x4.load_slice(looks, (top >> 12 & 15).to_u64() * CELLS) * run >> std.simd.u32x4.splat(8)
+                        for q in 0u64..4 {
+                            let d = to + ((top >> 16).to_u64() + q) * aside
+                            let a = std.simd.u32x4.splat(std.simd.u32x4.lane(look, q))
+                            image[d] = std.simd.u32x4.lane(over4(std.simd.u32x4.splat(image[d]), a, ink), 0)
+                        }
+                    } else if part.steep {
+                        for _ in part.from..part.to {
+                            let d = to + (top >> 16).to_u64()
+                            let look = std.simd.u32x4.load_slice(looks, (top >> 12 & 15).to_u64() * CELLS)
+                            std.simd.u32x4.store_slice(over4(std.simd.u32x4.load_slice(image, d), look, ink), mut image, d)
+                            top += part.inc
+                            to += ROW
+                        }
+                    } else {
+                        for _ in part.from..part.to {
+                            let d = to + (top >> 16).to_u64() * ROW
+                            let look = std.simd.u32x4.load_slice(looks, (top >> 12 & 15).to_u64() * CELLS)
+                            over_column(mut image[d..d + ROW * 3 + 1], look, ink)
+                            top += part.inc
+                            to += 1
+                        }
+                    }
+                }
+            }
+            if zones.len() == 0 { continue }
+            cover(zones, covers, ROW, mut mask)
+            let strength = alpha.to_f32() * (256.0 / 255.0)
+            let up = if alpha < FAINT { (turn.to_f32() + 0.5) / TURNS.to_f32() } else { 0.5 }
+            for z in zones {
+                let part = z.part
+                let top = part.top
+                let line = if part.steep { (part.from + PAD) * ROW } else { part.from + PAD }
+                for _ in part.from..part.to {
+                    for g in 0..(if part.tall { 2u64 } else { 1 }) {
+                        if part.steep {
+                            let at = line + (top >> 16).to_u64() + g * 4
+                            let look = share_of(std.simd.f32x4.load_slice(mask, at), strength, up)
+                            std.simd.u32x4.store_slice(over4(std.simd.u32x4.load_slice(image, at), look, ink), mut image, at)
+                            std.simd.f32x4.store_slice(std.simd.f32x4.splat(0.0), mut mask, at)
+                        } else {
+                            let at = line + ((top >> 16).to_u64() + g * 4) * ROW
+                            over_column(mut image[at..at + ROW * 3 + 1], share_of(take_column(mut mask[at..at + ROW * 3 + 1]), strength, up), ink)
+                        }
+                    }
+                    top += part.inc
+                    line += if part.steep { ROW } else { 1 }
+                }
+            }
+        }
+        for y in 0..h {
+            let from = (y + PAD) * ROW + PAD
+            for x in 0..span { dst[y * w + left + x] = image[from + x] }
+        }
+        left += span
+        if left < w { for i in 0..image.len() { image[i] = 0 } }
+    }
+}

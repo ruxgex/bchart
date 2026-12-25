@@ -1,0 +1,240 @@
+/// The wasm surface. Slices cross as `(pointer, length)`; JavaScript owns every buffer.
+/// Each export forwards to one kernel, so read the kernel for what it does.
+namespace bchart.abi
+
+@export("bc_extent")
+pub fn bc_extent(xs: [f64], above: f64, mut out: [f64]) { bchart.column.extent(xs, above, mut out) }
+
+@export("bc_extent_at")
+pub fn bc_extent_at(xs: [f64], idx: [u32], above: f64, mut out: [f64]) { bchart.column.extent_at(xs, idx, above, mut out) }
+
+@export("bc_affine")
+pub fn bc_affine(xs: [f64], a: f64, b: f64, mut dst: [f32]) { bchart.column.affine(xs, a, b, mut dst) }
+
+@export("bc_affine_at")
+pub fn bc_affine_at(xs: [f64], idx: [u32], a: f64, b: f64, mut dst: [f32]) { bchart.column.affine_at(xs, idx, a, b, mut dst) }
+
+@export("bc_points")
+pub fn bc_points(xs: [f64], ys: [f64], ax: f64, bx: f64, ay: f64, by: f64, mut dst: [f32]) {
+    bchart.column.points(xs, ys, ax, bx, ay, by, mut dst)
+}
+
+@export("bc_points_at")
+pub fn bc_points_at(xs: [f64], ys: [f64], idx: [u32], ax: f64, bx: f64, ay: f64, by: f64, mut dst: [f32]) {
+    bchart.column.points_at(xs, ys, idx, ax, bx, ay, by, mut dst)
+}
+
+@export("bc_ln")
+pub fn bc_ln(xs: [f64], mut dst: [f64]) { bchart.column.ln(xs, mut dst) }
+
+@export("bc_iota")
+pub fn bc_iota(from: f64, mut dst: [f64]) { bchart.column.iota(from, mut dst) }
+
+@export("bc_take_stride")
+pub fn bc_take_stride(src: [f64], offset: u32, stride: u32, mut dst: [f64]) {
+    bchart.column.take_stride(src, offset.to_u64(), stride.to_u64(), mut dst)
+}
+
+@export("bc_take_stride_f32")
+pub fn bc_take_stride_f32(src: [f32], offset: u32, stride: u32, mut dst: [f64]) {
+    bchart.column.take_stride_f32(src, offset.to_u64(), stride.to_u64(), mut dst)
+}
+
+@export("bc_gather")
+pub fn bc_gather(xs: [f64], idx: [u32], mut dst: [f64]) { bchart.column.gather(xs, idx, mut dst) }
+
+@export("bc_is_sorted")
+pub fn bc_is_sorted(xs: [f64]) -> u32 { if bchart.column.is_sorted(xs) { 1 } else { 0 } }
+
+@export("bc_select_range")
+pub fn bc_select_range(xs: [f64], lo: f64, hi: f64, keep_nan: u32, mut out: [u32]) -> u32 {
+    bchart.column.select_range(xs, lo, hi, keep_nan != 0, mut out)
+}
+
+@export("bc_select_range_at")
+pub fn bc_select_range_at(xs: [f64], idx: [u32], lo: f64, hi: f64, keep_nan: u32, mut out: [u32]) -> u32 {
+    bchart.column.select_range_at(xs, idx, lo, hi, keep_nan != 0, mut out)
+}
+
+@export("bc_stack")
+pub fn bc_stack(xs: [f64], strategy: u32, mut pos: [f64], mut neg: [f64], mut base: [f64], mut top: [f64]) {
+    bchart.column.stack(xs, strategy, mut pos, mut neg, mut base, mut top)
+}
+
+@export("bc_lerp")
+pub fn bc_lerp(from: [f32], to: [f32], t: f32, mut out: [f32]) { bchart.column.lerp(from, to, t, mut out) }
+
+@export("bc_histogram")
+pub fn bc_histogram(xs: [f64], lo: f64, hi: f64, mut out: [f64]) { bchart.column.histogram(xs, lo, hi, mut out) }
+
+@export("bc_m4")
+pub fn bc_m4(xy: [f32], ratio: f32, base: u32, mut out: [u32]) -> u32 { bchart.sample.m4(xy, ratio, base.to_u64(), mut out) }
+
+@export("bc_lttb")
+pub fn bc_lttb(ys: [f64], frame: u32, mut out: [u32]) -> u32 { bchart.sample.lttb(ys, frame.to_u64(), mut out) }
+
+@export("bc_fold")
+pub fn bc_fold(ys: [f64], frame: u32, how: u32, mut out_y: [f64], mut out_at: [u32]) -> u32 {
+    bchart.sample.fold(ys, frame.to_u64(), how, mut out_y, mut out_at)
+}
+
+@export("bc_bar_columns")
+pub fn bc_bar_columns(xs: [f64], base: [f64], top: [f64], ax: f64, bx: f64, mut lo: [f64], mut hi: [f64]) {
+    bchart.sample.bar_columns(xs, base, top, ax, bx, mut lo, mut hi)
+}
+
+@export("bc_candle_columns")
+pub fn bc_candle_columns(
+    xs: [f64], open: [f64], close: [f64], low: [f64], high: [f64], ax: f64, bx: f64, mut out: [f64],
+) { bchart.sample.candle_columns(xs, open, close, low, high, ax, bx, mut out) }
+
+@export("bc_flatten")
+pub fn bc_flatten(xy: [f32], start: [u32], smooth: f32, within: f32, mut out: [f32], mut out_start: [u32]) -> u32 {
+    bchart.curve.flatten(xy, start, smooth, within, mut out, mut out_start).to_u32()
+}
+
+@export("bc_bend")
+pub fn bc_bend(xy: [f32], by: [f32], within: f32, mut out: [f32], mut out_start: [u32]) -> u32 {
+    bchart.curve.bend(xy, by, within, mut out, mut out_start).to_u32()
+}
+
+@export("bc_rects")
+pub fn bc_rects(mut dst: [u32], w: u32, h: u32, geom: [f32], colors: [u32]) {
+    bchart.front.rects(mut dst, w.to_u64(), h.to_u64(), geom, colors)
+}
+
+@export("bc_rects_alike")
+pub fn bc_rects_alike(mut field: [i32], w: u32, h: u32, geom: [f32], color: u32, mut dst: [u32]) {
+    bchart.splat.rects(mut field, w.to_u64(), h.to_u64(), geom, color, mut dst)
+}
+
+@export("bc_disc_masks")
+pub fn bc_disc_masks(r: f32, inner: f32, size: u32, phases: u32, mut alpha: [u8]) {
+    bchart.raster.disc_masks(r, inner, size.to_u64(), phases.to_u64(), mut alpha)
+}
+
+@export("bc_stamp")
+pub fn bc_stamp(mut dst: [u32], w: u32, h: u32, xy: [f32], sprite: [u32], size: u32, phases: u32) {
+    bchart.front.stamp(mut dst, w.to_u64(), h.to_u64(), xy, sprite, size.to_u64(), phases.to_u64())
+}
+
+@export("bc_stamp_tinted")
+pub fn bc_stamp_tinted(mut dst: [u32], w: u32, h: u32, xy: [f32], colors: [u32], mask: [u8], size: u32, phases: u32) {
+    bchart.front.stamp_tinted(mut dst, w.to_u64(), h.to_u64(), xy, colors, mask, size.to_u64(), phases.to_u64())
+}
+
+@export("bc_discs")
+pub fn bc_discs(mut dst: [u32], w: u32, h: u32, xyr: [f32], colors: [u32]) {
+    bchart.front.discs(mut dst, w.to_u64(), h.to_u64(), xyr, colors)
+}
+
+@export("bc_strands")
+pub fn bc_strands(mut dst: [u32], w: u32, h: u32, xy: [f32], start: [u32], rows: [u32], colors: [u32], width: f32, limit: f32) {
+    bchart.strand.paint(mut dst, w.to_u64(), h.to_u64(), xy, start, rows, colors, width, limit)
+}
+
+@export("bc_splat_increments")
+pub fn bc_splat_increments(mask: [u8], alpha: f32, lighter: u32, mut out: [i16]) {
+    bchart.splat.increments(mask, alpha, lighter != 0, mut out)
+}
+
+@export("bc_splat_points")
+pub fn bc_splat_points(mut acc: [i16], aw: u32, ah: u32, pad: u32, xy: [f32], sprite: [i16], size: u32) {
+    bchart.splat.points(mut acc, aw.to_u64(), ah.to_u64(), pad.to_u64(), xy, sprite, size.to_u64())
+}
+
+@export("bc_splat_strands")
+pub fn bc_splat_strands(mut acc: [i16], w: u32, h: u32, xy: [f32], start: [u32], rows: [u32], width: f32, limit: f32, alpha: f32, lighter: u32) {
+    bchart.strand.splat(mut acc, w.to_u64(), h.to_u64(), xy, start, rows, width, limit, alpha, lighter != 0)
+}
+
+@export("bc_splat_resolve")
+pub fn bc_splat_resolve(acc: [i16], aw: u32, pad: u32, rgb: u32, lighter: u32, w: u32, h: u32, mut dst: [u32]) {
+    bchart.splat.resolve(acc, aw.to_u64(), pad.to_u64(), rgb, lighter != 0, w.to_u64(), h.to_u64(), mut dst)
+}
+
+@export("bc_unpremultiply")
+pub fn bc_unpremultiply(mut dst: [u32]) { bchart.raster.unpremultiply(mut dst) }
+
+@export("bc_density")
+pub fn bc_density(mut acc: [f32], w: u32, h: u32, xy: [f32], weight: [f32], brush: [f32], size: u32) {
+    bchart.raster.density(mut acc, w.to_u64(), h.to_u64(), xy, weight, brush, size.to_u64())
+}
+
+@export("bc_colorize")
+pub fn bc_colorize(acc: [f32], ramp: [u32], min_alpha: f32, max_alpha: f32, mut dst: [u32]) {
+    bchart.raster.colorize(acc, ramp, min_alpha, max_alpha, mut dst)
+}
+
+@export("bc_ramp")
+pub fn bc_ramp(xs: [f64], lo: f64, hi: f64, colors: [u32], other: u32, mut out: [u32]) {
+    bchart.color.ramp(xs, lo, hi, colors, other, mut out)
+}
+
+@export("bc_steps")
+pub fn bc_steps(xs: [f64], edges: [f64], colors: [u32], other: u32, mut out: [u32]) {
+    bchart.color.steps(xs, edges, colors, other, mut out)
+}
+
+@export("bc_index_build")
+pub fn bc_index_build(x: f32, y: f32, cell: f32, nx: u32, ny: u32, xy: [f32], mut start: [u32], mut items: [u32]) -> u32 {
+    let g = bchart.index.Grid { x, y, cell, nx: nx.to_u64(), ny: ny.to_u64() }
+    bchart.index.build(g, xy, mut start, mut items)
+}
+
+@export("bc_index_query")
+pub fn bc_index_query(
+    x: f32, y: f32, cell: f32, nx: u32, ny: u32, xy: [f32], start: [u32], items: [u32], radii: [f32],
+    px: f32, py: f32, radius: f32, max_radius: f32, nearest: u32,
+) -> i32 {
+    let g = bchart.index.Grid { x, y, cell, nx: nx.to_u64(), ny: ny.to_u64() }
+    bchart.index.query(g, xy, start, items, radii, px, py, radius, max_radius, nearest != 0)
+}
+
+@export("bc_index_rect")
+pub fn bc_index_rect(
+    x: f32, y: f32, cell: f32, nx: u32, ny: u32, xy: [f32], start: [u32], items: [u32],
+    x0: f32, y0: f32, x1: f32, y1: f32, mut out: [u32],
+) -> u32 {
+    let g = bchart.index.Grid { x, y, cell, nx: nx.to_u64(), ny: ny.to_u64() }
+    bchart.index.in_rect(g, xy, start, items, x0, y0, x1, y1, mut out)
+}
+
+@export("bc_force")
+pub fn bc_force(
+    mut p: [f64], mut prev: [f64], rep: [f64], fixed: [u32], edges: [u32], length: [f64],
+    cx: f64, cy: f64, gravity: f64, friction: f64, steps: u32,
+) -> f64 { bchart.force.run(mut p, mut prev, rep, fixed, edges, length, cx, cy, gravity, friction, steps) }
+
+@export("bc_sankey")
+pub fn bc_sankey(
+    from: [u32], to: [u32], value: [f64], mut size: [f64], fixed: [f64],
+    height: f64, gap: f64, iterations: u32, align: u32, sort: u32,
+    mut depth: [f64], mut y: [f64], mut band: [f64], mut sy: [f64], mut ty: [f64],
+) -> u32 {
+    bchart.sankey.layout(
+        from, to, value, mut size, fixed, height, gap, iterations, align, sort != 0,
+        mut depth, mut y, mut band, mut sy, mut ty,
+    )
+}
+
+@export("bc_treemap")
+pub fn bc_treemap(
+    first: [u32], count: [u32], value: [f64], border: [f64], gap: [f64], upper: [f64],
+    visible_min: [f64], children_min: [f64], ratio: f64, order: u32, leaf_depth: u32,
+    mut out: [f64], mut state: [u32],
+) {
+    bchart.treemap.layout(
+        first, count, value, border, gap, upper, visible_min, children_min, ratio, order, leaf_depth,
+        mut out, mut state,
+    )
+}
+
+@export("bc_tree")
+pub fn bc_tree(first: [u32], count: [u32], radial: u32, mut x: [f64], mut depth: [f64]) {
+    bchart.tree.layout(first, count, radial != 0, mut x, mut depth)
+}
+
+/// Version of this surface; the loader refuses a module that answers differently.
+@export("bc_version")
+pub fn root() -> u32 { 1 }

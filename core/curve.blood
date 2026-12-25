@@ -1,0 +1,141 @@
+/// Smooth lines, cut into straight pieces.
+namespace bchart.curve
+
+/// No curve between two points is cut into more pieces than this.
+const MOST: f32 = 64.0
+
+/// The control points before and after point `p` of a line with the points `from..to`. They lie along
+/// the way from the point before to the one after, `smooth` times as long, shared out by distance.
+@inline @overflow(wrap)
+priv fn handles(xy: [f32], from: u64, to: u64, p: u64, smooth: f32) -> (f32, f32, f32, f32) {
+    let x = xy[p * 2]
+    let y = xy[p * 2 + 1]
+    if p == from || p + 1 == to { return (x, y, x, y) }
+    let px = xy[p * 2 - 2]
+    let py = xy[p * 2 - 1]
+    let nx = xy[p * 2 + 2]
+    let ny = xy[p * 2 + 3]
+    let before = ((x - px) * (x - px) + (y - py) * (y - py)).sqrt()
+    let after = ((x - nx) * (x - nx) + (y - ny) * (y - ny)).sqrt()
+    let sum = before + after
+    if !(sum > 0.0) { return (x, y, x, y) }
+    let vx = (nx - px) * smooth
+    let vy = (ny - py) * smooth
+    (x - vx * before / sum, y - vy * before / sum, x + vx * after / sum, y + vy * after / sum)
+}
+
+/// Into how many pieces of equal parameter length a curve has to be cut to stay within `within` pixels
+/// of it. Only what leads away from the curve counts, not how fast it is run through.
+@inline
+priv fn pieces(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, within: f32) -> f32 {
+    let cx = x3 - x0
+    let cy = y3 - y0
+    let len = (cx * cx + cy * cy).sqrt()
+    if !(len > 0.0) { return 1.0 }
+    let ux = cx / len
+    let uy = cy / len
+    // How far the direction is from that of the chord, as a sine.
+    let turn: f32 = 0.0
+    let ax = x1 - x0
+    let ay = y1 - y0
+    let bx = x3 - x2
+    let by = y3 - y2
+    let a = (ax * ax + ay * ay).sqrt()
+    let b = (bx * bx + by * by).sqrt()
+    if a > 0.0 { turn = (ax * uy - ay * ux).abs() / a }
+    if b > 0.0 { turn = turn.max((bx * uy - by * ux).abs() / b) }
+    // The second differences of the control points, along the chord and across it.
+    let px = x0 - x1 * 2.0 + x2
+    let py = y0 - y1 * 2.0 + y2
+    let qx = x1 - x2 * 2.0 + x3
+    let qy = y1 - y2 * 2.0 + y3
+    let across = (px * uy - py * ux).abs().max((qx * uy - qy * ux).abs())
+    let along = (px * ux + py * uy).abs().max((qx * ux + qy * uy).abs())
+    ((across + along * turn) * 0.75 / within).sqrt().ceil().max(1.0).min(MOST)
+}
+
+/// Draws a curve through the points of every line and cuts it into as many straight pieces as it
+/// takes to stay within `within` pixels of it. Line `r` has the points `start[r]..start[r + 1]` of
+/// `xy`, and `out_start[r]..out_start[r + 1]` of `out` afterwards. Returns the number of points; if
+/// `out` has no room for them, only `out_start` is written.
+@overflow(wrap)
+pub fn flatten(xy: [f32], start: [u32], smooth: f32, within: f32, mut out: [f32], mut out_start: [u32]) -> u64 {
+    let n: u64 = 0
+    let room = out.len() / 2
+    for r in 0..start.len() - 1 {
+        out_start[r] = n.to_u32()
+        let from = start[r].to_u64()
+        let to = start[r + 1].to_u64()
+        if from >= to { continue }
+        if n < room {
+            out[n * 2] = xy[from * 2]
+            out[n * 2 + 1] = xy[from * 2 + 1]
+        }
+        n += 1
+        let a = handles(xy, from, to, from, smooth)
+        for p in from + 1..to {
+            let b = handles(xy, from, to, p, smooth)
+            let x0 = xy[p * 2 - 2]
+            let y0 = xy[p * 2 - 1]
+            let x3 = xy[p * 2]
+            let y3 = xy[p * 2 + 1]
+            let count = pieces(x0, y0, a.2, a.3, b.0, b.1, x3, y3, within)
+            let many = count.to_u64()
+            if n + many <= room {
+                for k in 1..many {
+                    let t = k.to_f32() / count
+                    let s = 1.0 - t
+                    let c0 = s * s * s
+                    let c1 = s * s * t * 3.0
+                    let c2 = s * t * t * 3.0
+                    let c3 = t * t * t
+                    out[(n + k - 1) * 2] = x0 * c0 + a.2 * c1 + b.0 * c2 + x3 * c3
+                    out[(n + k - 1) * 2 + 1] = y0 * c0 + a.3 * c1 + b.1 * c2 + y3 * c3
+                }
+                out[(n + many - 1) * 2] = x3
+                out[(n + many - 1) * 2 + 1] = y3
+            }
+            n += many
+            a = b
+        }
+    }
+    out_start[start.len() - 1] = n.to_u32()
+    n
+}
+
+/// Cuts lines of two points, four numbers each in `xy`, that are bent towards the control points
+/// `by`, in the same way as [[flatten]]. A control point that is NaN leaves its line straight.
+@overflow(wrap)
+pub fn bend(xy: [f32], by: [f32], within: f32, mut out: [f32], mut out_start: [u32]) -> u64 {
+    let n: u64 = 0
+    let room = out.len() / 2
+    let lines = by.len() / 2
+    for r in 0..lines {
+        out_start[r] = n.to_u32()
+        let x0 = xy[r * 4]
+        let y0 = xy[r * 4 + 1]
+        let x2 = xy[r * 4 + 2]
+        let y2 = xy[r * 4 + 3]
+        let x1 = by[r * 2]
+        let y1 = by[r * 2 + 1]
+        let ax = x0 - x1 * 2.0 + x2
+        let ay = y0 - y1 * 2.0 + y2
+        let count = ((ax * ax + ay * ay).sqrt() * 0.25 / within).sqrt().ceil().max(1.0).min(MOST)
+        let many = count.to_u64()
+        if n + many < room {
+            out[n * 2] = x0
+            out[n * 2 + 1] = y0
+            for k in 1..many {
+                let t = k.to_f32() / count
+                let s = 1.0 - t
+                out[(n + k) * 2] = x0 * (s * s) + x1 * (s * t * 2.0) + x2 * (t * t)
+                out[(n + k) * 2 + 1] = y0 * (s * s) + y1 * (s * t * 2.0) + y2 * (t * t)
+            }
+            out[(n + many) * 2] = x2
+            out[(n + many) * 2 + 1] = y2
+        }
+        n += many + 1
+    }
+    out_start[lines] = n.to_u32()
+    n
+}
