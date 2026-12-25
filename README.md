@@ -2,6 +2,8 @@
 
 A charting library that runs [Apache ECharts](https://echarts.apache.org) options unchanged and stays fast when there is a lot of data.
 
+**[Website: live comparison with ECharts, documentation and examples](https://ruxgex.github.io/bchart/)**
+
 - **The API you know.** Options, events, actions, themes, datasets, custom series and server-side rendering work as in ECharts 6.1. All 23 chart types and all components are built in.
 - **A compiled core.** Number crunching, layouts and the painting of long series run in a WebAssembly module written in [Blood](https://github.com/anomalyco/blood), with SIMD. TypeScript takes care of options, text, events and animation.
 - **One file, no dependencies.** 400 KB gzipped with the core inside; the full build of ECharts has 368 KB.
@@ -175,6 +177,7 @@ npm test             # unit tests; some of them need Chrome
 npm run test:core    # tests of the kernels
 npm run bench        # speed next to ECharts
 npm run compat       # pictures of the examples next to those of ECharts, in compat/out
+npm run site         # the website in site-dist/, after a build
 ```
 
 The compiled core is part of the sources (`src/wasm/module.ts`), so only changes to `core/` need [Blood](https://github.com/anomalyco/blood) 0.0.22, together with `wasm-ld` and a Clang that can compile for wasm32 (`BLOOD_WASM_LD` and `BLOOD_CC` say where they are). The comparisons need a checkout of the ECharts examples; the scripts say how to get it. `CHROME` sets the browser.

@@ -8,3 +8,4 @@ test/.built/
 *.log
 .DS_Store
 .idea/
+site-dist/

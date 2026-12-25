@@ -789,7 +789,8 @@
     "test": "node scripts/build.mjs --test && node --test test/*.test.mjs",
     "test:core": "cd core && blood test",
     "compat": "node compat/run.mjs",
-    "bench": "node bench/run.mjs"
+    "bench": "node bench/run.mjs",
+    "site": "node scripts/site.mjs"
   },
   "engines": {
     "node": ">=18"
