@@ -21,7 +21,7 @@ describe('site', { skip: !chrome && 'no Chrome' || !existsSync(join(root, 'dist/
     server = createServer((request, response) => {
       const path = new URL(request.url, 'http://x').pathname.replace(/^\/bchart\/?/, '') || 'index.html', file = join(out, path);
       const found = request.url.startsWith('/bchart') && existsSync(file);
-      response.writeHead(found ? 200 : 404, { 'content-type': { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html' }[extname(file)] || 'text/plain' });
+      response.writeHead(found ? 200 : 404, { 'content-type': { '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.html': 'text/html' }[extname(file)] || 'text/plain' });
       response.end(found ? readFileSync(file) : '');
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -62,7 +62,7 @@ describe('site', { skip: !chrome && 'no Chrome' || !existsSync(join(root, 'dist/
 
   test('the race times both libraries', async () => {
     const { page, errors } = await open('index.html');
-    await page.select('#case', 'bar 100k');
+    await page.click('#case button[data-value="bar 100k"]');
     await page.click('#run');
     await page.waitForFunction(() => !document.getElementById('run').disabled && document.querySelectorAll('.time[data-ms]').length === 2, { timeout: 60000 });
     for (const ms of await page.$$eval('.time', all => all.map(el => +el.dataset.ms))) assert.ok(ms > 0);

@@ -5,25 +5,31 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bchart documentation</title>
 <meta name="description" content="Install Bchart, move from ECharts, draw long series and render on a server.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 34' fill='%23ff4258'%3E%3Cpath d='M0 20h8v14H0zM11 10h8v24h-8zM22 0h8v34h-8z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/openmono-kinky-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
-<header class="wrap"><nav aria-label="Main"><a class="name" href="index.html">Bchart</a><a href="docs.html" aria-current="page">Docs</a><a href="examples.html">Examples</a><a href="https://github.com/ruxgex/bchart">GitHub</a></nav></header>
-<main class="wrap">
-<h1>Documentation</h1>
-<p class="lead">Bchart takes the options of ECharts 6.1, so the <a href="https://echarts.apache.org/en/option.html">ECharts option reference</a> and <a href="https://echarts.apache.org/examples">examples</a> apply. This page covers what is particular to Bchart.</p>
-<p><a href="#install">Install</a>, <a href="#first">first chart</a>, <a href="#migrate">moving from ECharts</a>, <a href="#long">long series</a>, <a href="#server">on the server</a>, <a href="#different">what is different</a></p>
-
-<h2 id="install">Install</h2>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><filter id="ink" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="2" seed="4"/><feDisplacementMap in="SourceGraphic" scale="6" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<header><a class="home" href="index.html">Bchart</a><nav aria-label="Main" style="display:contents"><a href="docs.html" aria-current="page">docs</a><a href="examples.html">examples</a><a href="https://github.com/ruxgex/bchart">github</a></nav></header>
+<main>
+<div class="doc">
+<nav aria-label="On this page"><a href="#install">install</a><a href="#first">first chart</a><a href="#migrate">moving over</a><a href="#long">long series</a><a href="#server">on the server</a><a href="#different">differences</a></nav>
+<div>
+<h1 class="title">DOCS</h1>
+<p class="soft">Bchart takes the options of ECharts 6.1, so the <a href="https://echarts.apache.org/en/option.html">ECharts option reference</a> and <a href="https://echarts.apache.org/examples">examples</a> apply. this page covers what is particular to Bchart.</p>
+<section id="install"><h2>Install</h2>
 <p>Bchart is not on npm yet. Build it once, then install the folder:</p>
-<pre><code>git clone https://github.com/ruxgex/bchart.git
+<pre class="code highlight">git clone https://github.com/ruxgex/bchart.git
 cd bchart && npm install && npm run build
-cd ../your-project && npm install ../bchart</code></pre>
+cd ../your-project && npm install ../bchart</pre>
 <p><code>import</code> and <code>require</code> both work. For a script tag, take <code>dist/bchart.min.js</code>: it sets <code>window.bchart</code>, and <code>window.echarts</code> too if there is none. The build this site uses is <a href="bchart.min.js">bchart.min.js</a>.</p>
 <p>You need a browser with WebAssembly SIMD (Chrome and Edge 91, Firefox 89, Safari 16.4) or Node 18. So far Bchart has only been tested in Chrome 159 and Node 22 on Linux. A Content-Security-Policy has to allow <code>script-src 'wasm-unsafe-eval'</code>.</p>
 
-<h2 id="first">First chart</h2>
-<pre><code>import * as echarts from 'bchart';
+</section>
+<section id="first"><h2>First chart</h2>
+<pre class="code highlight">import * as echarts from 'bchart';
 
 const chart = echarts.init(document.getElementById('main'));
 chart.setOption({
@@ -31,38 +37,42 @@ chart.setOption({
   xAxis: { data: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri'] },
   yAxis: {},
   series: [{ type: 'bar', data: [23, 24, 18, 25, 27] }],
-});</code></pre>
+});</pre>
 <p>The element needs a size. <a href="examples.html">Try it in the examples</a>.</p>
 
-<h2 id="migrate">Moving from ECharts</h2>
+</section>
+<section id="migrate"><h2>Moving from ECharts</h2>
 <p>To keep your code unchanged, install Bchart under the name <code>echarts</code>:</p>
-<pre><code>"dependencies": { "echarts": "file:../bchart" }</code></pre>
+<pre class="code highlight">"dependencies": { "echarts": "file:../bchart" }</pre>
 <p>Or give your bundler the alias <code>{ echarts: 'bchart' }</code>. <code>echarts/core</code>, <code>echarts/charts</code>, <code>echarts/theme/…</code>, <code>echarts/i18n/…</code> and the types are there. <code>echarts.version</code> is the ECharts version Bchart is compatible with, <code>echarts.bchartVersion</code> its own.</p>
 <p>echarts-gl 2.1 (as its script or <code>echarts-gl/dist/echarts-gl.js</code>), echarts-wordcloud, echarts-liquidfill and echarts-stat work.</p>
 
-<h2 id="long">Long series</h2>
+</section>
+<section id="long"><h2>Long series</h2>
 <p>On a canvas, a series of more than 2,000 items without labels and animation is painted as one picture. There is nothing to configure: tooltips, hovering, selecting, brushing and visual maps still work item by item.</p>
 <p>Flat typed arrays are the fastest input, and <code>appendData</code> costs as much as the rows it adds, not as much as those already there:</p>
-<pre><code>chart.setOption({
+<pre class="code highlight">chart.setOption({
   xAxis: {}, yAxis: {},
   series: [{ type: 'scatter', symbolSize: 2, dimensions: ['x', 'y'], data: points }], // Float64Array [x0, y0, x1, y1, …]
 });
-socket.onmessage = event => chart.appendData({ seriesIndex: 0, data: new Float64Array(event.data) });</code></pre>
+socket.onmessage = event => chart.appendData({ seriesIndex: 0, data: new Float64Array(event.data) });</pre>
 <p>Unlike in ECharts, axes, sliders and bar widths follow the added rows, <code>appendData</code> also works for datasets, and added rows survive later option changes.</p>
 
-<h2 id="server">On the server</h2>
-<pre><code>const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 600, height: 400 });
+</section>
+<section id="server"><h2>On the server</h2>
+<pre class="code highlight">const chart = echarts.init(null, null, { renderer: 'svg', ssr: true, width: 600, height: 400 });
 chart.setOption(option);
 const svg = chart.renderToSVGString();
-chart.dispose();</code></pre>
+chart.dispose();</pre>
 <p>The text contains opening animations and hover styles as CSS. <code>hydrate</code> from <code>bchart/ssr/client</code> reports clicks on it without loading the library.</p>
 <p>Canvas charts can be drawn in Node too, for example with <code>@napi-rs/canvas</code>:</p>
-<pre><code>echarts.setPlatformAPI({ createCanvas: () => createCanvas(32, 32) });
+<pre class="code highlight">echarts.setPlatformAPI({ createCanvas: () => createCanvas(32, 32) });
 const canvas = createCanvas(600, 400), chart = echarts.init(canvas);
 chart.setOption({ ...option, animation: false });
-const png = canvas.toBuffer('image/png');</code></pre>
+const png = canvas.toBuffer('image/png');</pre>
 
-<h2 id="different">What is different</h2>
+</section>
+<section id="different"><h2>What is different</h2>
 <h3>Not there</h3>
 <ul>
 <li>Everything is built in. <code>echarts.use()</code> is accepted and has nothing to do, so there is no smaller build for a few charts.</li>
@@ -71,8 +81,14 @@ const png = canvas.toBuffer('image/png');</code></pre>
 </ul>
 <h3>Changed on purpose</h3>
 <p>Where ECharts 6.1 has a bug or a rough edge, Bchart does not copy it. Long series appear at once, interrupted animations continue from where they are, and data with gaps, repeated names or cycles does not throw. The <a href="https://github.com/ruxgex/bchart#what-is-different">README lists every case</a>.</p>
+</section>
+</div>
+</div>
 </main>
-<footer class="wrap">Apache-2.0. Bchart is an independent project, not affiliated with the Apache Software Foundation. <a href="NOTICE.txt">What it takes over from ECharts, zrender and d3</a>. This site also ships Apache ECharts (<a href="echarts-LICENSE.txt">license</a>, <a href="echarts-NOTICE.txt">notice</a>) and zrender (<a href="zrender-LICENSE.txt">license</a>).</footer>
+<footer>
+<p>Apache-2.0. Bchart is an independent project, not affiliated with the Apache Software Foundation or with Anomaly. The design follows <a href="https://blood-lang.org">blood-lang.org</a>; the core is written in Blood. <a href="NOTICE.txt">What Bchart takes over from ECharts, zrender and d3</a>. This site ships Apache ECharts (<a href="echarts-LICENSE.txt">license</a>, <a href="echarts-NOTICE.txt">notice</a>), zrender (<a href="zrender-LICENSE.txt">license</a>), and the OpenMono and Anton typefaces (<a href="fonts/OpenMono-OFL.txt">OFL</a>, <a href="fonts/anton-OFL.txt">OFL</a>).</p>
 
+</footer>
+<script src="common.js"></script>
 </body>
 </html>

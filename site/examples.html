@@ -5,20 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bchart examples</title>
 <meta name="description" content="Live Bchart charts you can edit.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 34' fill='%23ff4258'%3E%3Cpath d='M0 20h8v14H0zM11 10h8v24h-8zM22 0h8v34h-8z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/openmono-kinky-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
-<header class="wrap"><nav aria-label="Main"><a class="name" href="index.html">Bchart</a><a href="docs.html">Docs</a><a href="examples.html" aria-current="page">Examples</a><a href="https://github.com/ruxgex/bchart">GitHub</a></nav></header>
-<main class="wrap">
-<h1>Examples</h1>
-<p class="lead">Every chart here is drawn by Bchart. Change the code and run it again; <code>chart</code> and <code>echarts</code> are already there.</p>
-<div id="examples" role="group" aria-label="Example"></div>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><filter id="ink" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="2" seed="4"/><feDisplacementMap in="SourceGraphic" scale="6" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<header><a class="home" href="index.html">Bchart</a><nav aria-label="Main" style="display:contents"><a href="docs.html">docs</a><a href="examples.html" aria-current="page">examples</a><a href="https://github.com/ruxgex/bchart">github</a></nav></header>
+<main>
+<h1 class="title">EXAMPLES</h1>
+<p class="soft">every chart here is drawn by Bchart. change the code and run it again; <code>chart</code> and <code>echarts</code> are already there.</p>
+<div class="tabs" id="examples" role="group" aria-label="Example"></div>
 <div class="gallery">
-<div><textarea id="code" spellcheck="false" aria-label="Code of the example"></textarea><div><button id="apply" class="go">Run</button></div><div id="error" role="alert"></div></div>
+<div><textarea id="code" spellcheck="false" aria-label="Code of the example"></textarea><p><button id="apply" type="button" class="go">run</button></p><div id="error" role="alert"></div></div>
 <div id="chart"></div>
 </div>
 </main>
-<footer class="wrap">Apache-2.0. Bchart is an independent project, not affiliated with the Apache Software Foundation. <a href="NOTICE.txt">What it takes over from ECharts, zrender and d3</a>. This site also ships Apache ECharts (<a href="echarts-LICENSE.txt">license</a>, <a href="echarts-NOTICE.txt">notice</a>) and zrender (<a href="zrender-LICENSE.txt">license</a>).</footer>
+<footer>
+<p>Apache-2.0. Bchart is an independent project, not affiliated with the Apache Software Foundation or with Anomaly. The design follows <a href="https://blood-lang.org">blood-lang.org</a>; the core is written in Blood. <a href="NOTICE.txt">What Bchart takes over from ECharts, zrender and d3</a>. This site ships Apache ECharts (<a href="echarts-LICENSE.txt">license</a>, <a href="echarts-NOTICE.txt">notice</a>), zrender (<a href="zrender-LICENSE.txt">license</a>), and the OpenMono and Anton typefaces (<a href="fonts/OpenMono-OFL.txt">OFL</a>, <a href="fonts/anton-OFL.txt">OFL</a>).</p>
+
+</footer>
 <script src="bchart.min.js"></script>
 <script src="examples.js"></script>
 </body>

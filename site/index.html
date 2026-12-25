@@ -5,72 +5,130 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Bchart: ECharts options, drawn fast</title>
 <meta name="description" content="A charting library that runs Apache ECharts options unchanged and stays fast when there is a lot of data.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 30 34' fill='%23ff4258'%3E%3Cpath d='M0 20h8v14H0zM11 10h8v24h-8zM22 0h8v34h-8z'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/openmono-kinky-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="site.css">
 </head>
 <body>
-<header class="wrap"><nav aria-label="Main"><a class="name" href="index.html">Bchart</a><a href="docs.html">Docs</a><a href="examples.html">Examples</a><a href="https://github.com/ruxgex/bchart">GitHub</a></nav></header>
-<main class="wrap">
-<h1>Your ECharts options, fast with a million points</h1>
-<p class="lead">Bchart runs Apache ECharts options unchanged, with its number crunching and long-series painting in WebAssembly. Run the same chart through both libraries, here in your browser.</p>
-<div class="controls">
-<label for="case">Chart</label>
-<select id="case">
-<option value="scatter 1M">Scatter, 1,000,000 points</option>
-<option value="bar 100k">Bars, 100,000</option>
-<option value="candlestick 200k">Candlesticks, 200,000</option>
-<option value="line 1M">Line, 1,000,000 points</option>
-<option value="scatter 10k">Scatter, 10,000 points</option>
-<option value="coloured scatter 100k">Coloured scatter, 100,000 (ECharts needs about 15 s)</option>
-</select>
-<button id="run" class="go">Run both</button>
-<span id="status" class="note" role="status"></span>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><filter id="ink" x="-5%" y="-20%" width="110%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="0.09" numOctaves="2" seed="4"/><feDisplacementMap in="SourceGraphic" scale="6" xChannelSelector="R" yChannelSelector="G"/></filter></svg>
+<header><nav aria-label="Main" style="display:contents"><a href="docs.html">docs</a><a href="examples.html">examples</a><a href="https://github.com/ruxgex/bchart">github</a></nav></header>
+<main>
+<div class="hero">
+<div>
+<h1 class="wordmark"><svg viewBox="0 0 30 34" aria-hidden="true"><path d="M0 20h8v14H0zM11 10h8v24h-8zM22 0h8v34h-8z"/></svg>BCHART</h1>
+<p class="lead">a charting library that runs your <span class="stamp">ECharts options</span> unchanged<br>and stays <span class="stamp">fast</span> with a <span class="stamp">million points</span>.<br>the core is <span class="stamp">WebAssembly</span>, written in Blood.</p>
+<div class="command"><pre id="install">git clone https://github.com/ruxgex/bchart.git
+cd bchart && npm install && npm run build</pre><button class="copy" type="button" data-copy="install">copy</button></div>
+<p class="soft"><span class="red">not on npm yet.</span> tested in Chrome 159 and Node 22 only.</p>
+<p class="links" style="align-items:center"><a href="docs.html">read the docs ↗</a><a href="examples.html">examples ↗</a><a class="go" href="#race">race ECharts ↓</a></p>
 </div>
+<figure class="galaxy"><div id="galaxy" role="img" aria-label="A spiral galaxy made of a million points, drawn by Bchart"></div><figcaption id="galaxy-time">drawing 1,000,000 points…</figcaption></figure>
+</div>
+
+<section class="band" id="speed">
+<div class="rail"><h2>Really fast</h2><p>up to <span class="stamp" id="best">23×</span> faster than ECharts for <span id="best-name">bars, 100,000</span>.</p><p>milliseconds from <code>setOption</code> to the finished picture. median of three runs in Chrome 159 on a Core i7-1165G7 laptop.</p></div>
+<div class="body">
+<div class="tabs" id="speed-tabs" role="group" aria-label="Kind of chart"><button type="button" data-value="bars" aria-pressed="true">bars</button><button type="button" data-value="scatter" aria-pressed="false">scatter</button><button type="button" data-value="lines" aria-pressed="false">lines</button><button type="button" data-value="dense" aria-pressed="false">dense</button><button type="button" data-value="shapes" aria-pressed="false">shapes</button></div>
+<div class="chart" id="bars"></div>
+<details><summary>the whole table, with updates</summary><div class="table"><table id="speed-table"><thead><tr><th>chart</th><th>first: ECharts</th><th>Bchart</th><th>update: ECharts</th><th>Bchart</th></tr></thead><tbody>
+<tr data-group="lines"><td>Line, 1,000 points</td><td>20</td><td class="win">17</td><td>18</td><td class="win">16</td></tr>
+<tr data-group="lines"><td>Line, 100,000</td><td>110</td><td class="win">35</td><td>116</td><td class="win">31</td></tr>
+<tr data-group="lines"><td>Line, 1,000,000</td><td>102</td><td class="win">32</td><td>83</td><td class="win">29</td></tr>
+<tr data-group="lines"><td>20 lines of 10,000</td><td>185</td><td class="win">56</td><td>184</td><td class="win">56</td></tr>
+<tr data-group="bars"><td>Bars, 1,000</td><td>31</td><td class="win">27</td><td>28</td><td class="win">22</td></tr>
+<tr data-group="bars"><td>Bars, 10,000</td><td>122</td><td class="win">39</td><td>111</td><td class="win">29</td></tr>
+<tr data-group="bars"><td>Bars, 100,000</td><td>820</td><td class="win">35</td><td>918</td><td class="win">39</td></tr>
+<tr data-group="scatter"><td>Scatter, 1,000 points</td><td>37</td><td class="win">25</td><td>24</td><td class="win">21</td></tr>
+<tr data-group="scatter"><td>Scatter, 10,000</td><td>417</td><td class="win">20</td><td>408</td><td class="win">16</td></tr>
+<tr data-group="scatter"><td>Scatter, 1,000,000</td><td>1,245</td><td class="win">62</td><td>1,192</td><td class="win">59</td></tr>
+<tr data-group="scatter"><td>Scatter with a visual map, 100,000</td><td>14,692</td><td class="win">59</td><td>14,765</td><td class="win">50</td></tr>
+<tr data-group="dense"><td>Candlesticks, 200,000</td><td>1,236</td><td class="win">41</td><td>1,274</td><td class="win">37</td></tr>
+<tr data-group="dense"><td>Heatmap, 100 × 100</td><td>401</td><td class="win">33</td><td>390</td><td class="win">30</td></tr>
+<tr data-group="dense"><td>Heatmap, 500 × 400</td><td>–</td><td class="win">134</td><td>–</td><td class="win">103</td></tr>
+<tr data-group="shapes"><td>Routes, 100,000</td><td>123</td><td class="win">54</td><td>154</td><td class="win">39</td></tr>
+<tr data-group="shapes"><td>Network, 4,000 nodes and 12,000 edges</td><td>412</td><td class="win">74</td><td>460</td><td class="win">54</td></tr>
+<tr data-group="shapes"><td>Force layout, 1,000 nodes</td><td>3,645</td><td class="win">616</td><td>3,823</td><td class="win">624</td></tr>
+<tr data-group="dense"><td>Parallel axes, 20,000 × 8</td><td>1,174</td><td class="win">156</td><td>1,164</td><td class="win">151</td></tr>
+<tr data-group="shapes"><td>Treemap, 4,000 nodes</td><td>216</td><td class="win">98</td><td>189</td><td class="win">116</td></tr>
+<tr data-group="shapes"><td>Pie, 100 slices</td><td>25</td><td class="win">22</td><td>21</td><td class="win">20</td></tr>
+</tbody></table></div></details>
+</div>
+</section>
+
+<section class="band" id="race">
+<div class="rail"><h2>Don't believe it</h2><p>run the same option through both libraries, here, on your machine.</p><p>one run each, one after the other. the page does not react while a library draws.</p></div>
+<div class="body">
+<div class="tabs" id="case" role="group" aria-label="Chart to race"><button type="button" data-value="scatter 1M" aria-pressed="true">1M scatter</button><button type="button" data-value="bar 100k" aria-pressed="false">100k bars</button><button type="button" data-value="candlestick 200k" aria-pressed="false">200k candles</button><button type="button" data-value="line 1M" aria-pressed="false">1M line</button><button type="button" data-value="scatter 10k" aria-pressed="false">10k scatter</button><button type="button" data-value="coloured scatter 100k" aria-pressed="false">coloured (ECharts: ~15 s)</button></div>
+<button id="run" type="button" class="go">run both</button> <span id="status" class="soft" role="status"></span>
 <div class="race">
-<section class="lane"><h2>ECharts 6.1 <span class="time" id="time-echarts">–</span></h2><div class="plot" id="plot-echarts"></div></section>
-<section class="lane ours"><h2>Bchart <span class="time" id="time-bchart">–</span></h2><div class="plot" id="plot-bchart"></div></section>
+<div class="lane"><h3>ECharts 6.1 <span class="time" id="time-echarts">–</span></h3><div class="plot" id="plot-echarts"></div></div>
+<div class="lane ours"><h3>Bchart <span class="time" id="time-bchart">–</span></h3><div class="plot" id="plot-bchart"></div></div>
 </div>
-<p class="note">Milliseconds from <code>setOption</code> to the finished picture, one run each, one after the other. Both include waiting for the next frame. The page does not react while a library is drawing.</p>
+</div>
+</section>
 
-<h2>Switching takes one line</h2>
-<pre><code>- import * as echarts from 'echarts';
-+ import * as echarts from 'bchart';</code></pre>
-<p>Or install Bchart under the name <code>echarts</code> and leave your code as it is. <a href="docs.html#install">How to install</a></p>
+<section class="band">
+<div class="rail"><h2>One line</h2><p>the API, options, events, themes and types are those of ECharts 6.1.</p><p><a href="docs.html#migrate">moving from ECharts ↗</a></p></div>
+<div class="body">
+<pre class="code diff"><del>- import * as echarts from 'echarts';</del><ins>+ import * as echarts from 'bchart';</ins></pre>
+<p class="soft">or leave the import alone and install Bchart under the name <code>echarts</code>:</p>
+<pre class="code highlight">"dependencies": { "echarts": "file:../bchart" }</pre>
+</div>
+</section>
 
-<h2 id="compare">Bchart and ECharts side by side</h2>
-<div class="table"><table>
-<thead><tr><th></th><th>ECharts 6.1</th><th>Bchart</th></tr></thead>
-<tbody>
-<tr><td>Options, events, actions, themes, datasets, custom series, server rendering</td><td>Yes</td><td>The same API</td></tr>
-<tr><td>Built with</td><td>JavaScript</td><td>TypeScript and WebAssembly (Blood, with SIMD)</td></tr>
-<tr><td>Full build, gzipped</td><td class="best">{{ECHARTS_KB}} KB</td><td>{{BCHART_KB}} KB</td></tr>
-<tr><td>Smaller build with only some charts</td><td class="best">Yes</td><td>No</td></tr>
-<tr><td>Published on npm</td><td class="best">Yes</td><td>Not yet</td></tr>
-<tr><td>Browsers</td><td class="best">Wider, including ones without WebAssembly</td><td>Chrome 91, Firefox 89, Safari 16.4 or later; so far tested in Chrome only</td></tr>
+<section class="band">
+<div class="rail"><h2>All of it</h2><p>all 23 chart types and every component are built in.</p><p><a href="examples.html">edit these yourself ↗</a></p></div>
+<div class="body">
+<div class="tabs" id="show-tabs" role="group" aria-label="Chart type"><button type="button" data-value="Candlesticks" aria-pressed="true">candles</button><button type="button" data-value="Sankey" aria-pressed="false">sankey</button><button type="button" data-value="Heatmap" aria-pressed="false">heatmap</button><button type="button" data-value="Stacked areas" aria-pressed="false">areas</button><button type="button" data-value="Live data" aria-pressed="false">live data</button></div>
+<div class="split"><pre class="code" id="show-code"></pre><div id="show"></div></div>
+</div>
+</section>
+
+<section class="band" id="same">
+<div class="rail"><h2>Same picture</h2><p>scripts in the repository run both libraries side by side in Chrome and compare <span class="stamp">pixel by pixel</span>.</p><p>what differs is chance, timing, rounding under thousands of transparent marks, or <a href="docs.html#different">on purpose</a>.</p></div>
+<div class="body"><div class="table"><table class="stacked"><thead><tr><th>compared</th><th>cases</th><th>result</th></tr></thead><tbody>
+<tr><td>Pictures of the official examples and 25 more charts</td><td>315</td><td>300 agree to 99 % or more, 308 to 95 % or more</td></tr>
+<tr><td>… as SVG</td><td>315</td><td>292 and 300</td></tr>
+<tr><td>… as SVG text made on the server</td><td>315</td><td>285 and 299</td></tr>
+<tr><td>… in the dark theme</td><td>315</td><td>302 and 308</td></tr>
+<tr><td>… at twice the resolution</td><td>315</td><td>300 and 306</td></tr>
+<tr><td>Opening animations, at six moments</td><td>315</td><td>278 agree to 99 % or more all the way</td></tr>
+<tr><td>One item hovered, clicked, left: picture, tooltip, events</td><td>3 × 315</td><td>298, 296 and 299 the same</td></tr>
+<tr><td>Dragging, zooming, brushing, touch and more</td><td>279</td><td>242 the same in picture, tooltip and events</td></tr>
+<tr><td>Which item is under the pointer, all over the chart</td><td>315</td><td>288 agree to 99 % or more</td></tr>
+<tr><td>21 kinds of changes afterwards: new data, theme, size, …</td><td>21 × 315</td><td>6,243 agree to 99 % or more, 6,400 to 95 % or more</td></tr>
+<tr><td>Every documented option, with several values each</td><td>115,523</td><td>4,293 look different; in more than 2,800 of these ECharts throws an error, Bchart never does</td></tr>
+<tr><td>Data with gaps, repeated names, texts, nothing at all, …</td><td>874</td><td>50 look different; in 27 of these ECharts throws an error, Bchart never does</td></tr>
+<tr><td>The 3D examples of echarts-gl</td><td>60</td><td>53 agree to 99 % or more; the rest starts in random places or keeps moving</td></tr>
+</tbody></table></div></div>
+</section>
+
+<section class="band" id="compare">
+<div class="rail"><h2>Where ECharts wins</h2><p>it is older, smaller and works in more places.</p></div>
+<div class="body">
+<div class="table"><table><thead><tr><th></th><th>ECharts 6.1</th><th>Bchart</th></tr></thead><tbody>
+<tr><td>full build, gzipped</td><td class="win">{{ECHARTS_KB}} KB</td><td>{{BCHART_KB}} KB</td></tr>
+<tr><td>smaller build with only some charts</td><td class="win">yes</td><td>no</td></tr>
+<tr><td>published on npm</td><td class="win">yes</td><td>not yet</td></tr>
+<tr><td>browsers</td><td class="win">wider, also without WebAssembly</td><td>Chrome 91, Firefox 89, Safari 16.4 or later</td></tr>
+<tr><td>pointer moving over a map of 3,000 regions</td><td class="win">1.9 ms</td><td>4.2 ms</td></tr>
+<tr><td>pointer moving over calendars of eight years</td><td class="win">2.0 ms</td><td>13.3 ms</td></tr>
+<tr><td>longest pause, 20,000 lines on parallel axes</td><td class="win">52 ms</td><td>156 ms</td></tr>
+<tr><td>longest pause, points added to a million</td><td class="win">40 ms</td><td>63 ms</td></tr>
+<tr><td>longest pause, routes</td><td class="win">41 ms</td><td>54 ms</td></tr>
 </tbody></table></div>
-
-<h3>Speed</h3>
-<p>Milliseconds until the picture is finished, for a new chart and for new data: median of three runs of <code>npm run bench</code> in Chrome 159 on a laptop (Core i7-1165G7, integrated graphics).</p>
-<div class="table"><table>
-<thead><tr><th>Chart</th><th>First: ECharts</th><th>Bchart</th><th>Update: ECharts</th><th>Bchart</th></tr></thead>
-<tbody><tr><td>Line, 1,000 points</td><td>20</td><td class="best">17</td><td>18</td><td class="best">16</td></tr><tr><td>Line, 100,000</td><td>110</td><td class="best">35</td><td>116</td><td class="best">31</td></tr><tr><td>Line, 1,000,000</td><td>102</td><td class="best">32</td><td>83</td><td class="best">29</td></tr><tr><td>20 lines of 10,000</td><td>185</td><td class="best">56</td><td>184</td><td class="best">56</td></tr><tr><td>Bars, 1,000</td><td>31</td><td class="best">27</td><td>28</td><td class="best">22</td></tr><tr><td>Bars, 10,000</td><td>122</td><td class="best">39</td><td>111</td><td class="best">29</td></tr><tr><td>Bars, 100,000</td><td>820</td><td class="best">35</td><td>918</td><td class="best">39</td></tr><tr><td>Scatter, 1,000 points</td><td>37</td><td class="best">25</td><td>24</td><td class="best">21</td></tr><tr><td>Scatter, 10,000</td><td>417</td><td class="best">20</td><td>408</td><td class="best">16</td></tr><tr><td>Scatter, 1,000,000</td><td>1,245</td><td class="best">62</td><td>1,192</td><td class="best">59</td></tr><tr><td>Scatter with a visual map, 100,000</td><td>14,692</td><td class="best">59</td><td>14,765</td><td class="best">50</td></tr><tr><td>Candlesticks, 200,000</td><td>1,236</td><td class="best">41</td><td>1,274</td><td class="best">37</td></tr><tr><td>Heatmap, 100 × 100</td><td>401</td><td class="best">33</td><td>390</td><td class="best">30</td></tr><tr><td>Heatmap, 500 × 400</td><td>–</td><td class="best">134</td><td>–</td><td class="best">103</td></tr><tr><td>Routes, 100,000</td><td>123</td><td class="best">54</td><td>154</td><td class="best">39</td></tr><tr><td>Network, 4,000 nodes and 12,000 edges</td><td>412</td><td class="best">74</td><td>460</td><td class="best">54</td></tr><tr><td>Force layout, 1,000 nodes</td><td>3,645</td><td class="best">616</td><td>3,823</td><td class="best">624</td></tr><tr><td>Parallel axes, 20,000 × 8</td><td>1,174</td><td class="best">156</td><td>1,164</td><td class="best">151</td></tr><tr><td>Treemap, 4,000 nodes</td><td>216</td><td class="best">98</td><td>189</td><td class="best">116</td></tr><tr><td>Pie, 100 slices</td><td>25</td><td class="best">22</td><td>21</td><td class="best">20</td></tr></tbody></table></div>
-
-<h3>Where ECharts is ahead</h3>
-<div class="behind">
-<p>Where the pointer moves over many separate elements, ECharts is faster: 1.9 against 4.2 ms per move on a map of 3,000 regions, 2.0 against 13.3 ms on calendars of eight years.</p>
-<p>ECharts draws many long series in portions, so the page can react in between. The longest pause was still shorter with Bchart or about the same, except for 20,000 lines on parallel axes (156 against 52 ms), points added to a million others (63 against 40 ms) and routes (54 against 41 ms).</p>
+<p class="soft">ECharts draws many long series in portions so the page can react in between. Bchart draws them in one go; in every other benchmark case its longest pause was shorter or about the same.</p>
 </div>
-
-<h3>Does it look the same?</h3>
-<p>Scripts in the repository run both libraries side by side in Chrome and compare the pictures pixel by pixel.</p>
-<div class="table"><table>
-<thead><tr><th>Compared</th><th>Cases</th><th style="text-align:left">Result</th></tr></thead>
-<tbody><tr><td>Pictures of the official examples and 25 more charts</td><td>315</td><td style="text-align:left;white-space:normal">300 agree to 99 % or more, 308 to 95 % or more</td></tr><tr><td>… as SVG</td><td>315</td><td style="text-align:left;white-space:normal">292 and 300</td></tr><tr><td>… as SVG text made on the server</td><td>315</td><td style="text-align:left;white-space:normal">285 and 299</td></tr><tr><td>… in the dark theme</td><td>315</td><td style="text-align:left;white-space:normal">302 and 308</td></tr><tr><td>… at twice the resolution</td><td>315</td><td style="text-align:left;white-space:normal">300 and 306</td></tr><tr><td>Opening animations, at six moments</td><td>315</td><td style="text-align:left;white-space:normal">278 agree to 99 % or more all the way</td></tr><tr><td>One item hovered, clicked, left: picture, tooltip, events</td><td>3 × 315</td><td style="text-align:left;white-space:normal">298, 296 and 299 the same</td></tr><tr><td>Dragging, zooming, brushing, touch and more</td><td>279</td><td style="text-align:left;white-space:normal">242 the same in picture, tooltip and events</td></tr><tr><td>Which item is under the pointer, all over the chart</td><td>315</td><td style="text-align:left;white-space:normal">288 agree to 99 % or more</td></tr><tr><td>21 kinds of changes afterwards: new data, theme, size, …</td><td>21 × 315</td><td style="text-align:left;white-space:normal">6,243 agree to 99 % or more, 6,400 to 95 % or more</td></tr><tr><td>Every documented option, with several values each</td><td>115,523</td><td style="text-align:left;white-space:normal">4,293 look different; in more than 2,800 of these ECharts throws an error, Bchart never does</td></tr><tr><td>Data with gaps, repeated names, texts, nothing at all, …</td><td>874</td><td style="text-align:left;white-space:normal">50 look different; in 27 of these ECharts throws an error, Bchart never does</td></tr><tr><td>The 3D examples of echarts-gl</td><td>60</td><td style="text-align:left;white-space:normal">53 agree to 99 % or more; the rest starts in random places or keeps moving</td></tr></tbody></table></div>
-<p>What remains different is chance, animations caught at another moment, rounding where thousands of transparent marks overlap, or <a href="docs.html#different">a deliberate difference</a>.</p>
+</section>
 </main>
-<footer class="wrap">Apache-2.0. Bchart is an independent project, not affiliated with the Apache Software Foundation. <a href="NOTICE.txt">What it takes over from ECharts, zrender and d3</a>. This site also ships Apache ECharts (<a href="echarts-LICENSE.txt">license</a>, <a href="echarts-NOTICE.txt">notice</a>) and zrender (<a href="zrender-LICENSE.txt">license</a>).</footer>
+<footer>
+<p>Apache-2.0. Bchart is an independent project, not affiliated with the Apache Software Foundation or with Anomaly. The design follows <a href="https://blood-lang.org">blood-lang.org</a>; the core is written in Blood. <a href="NOTICE.txt">What Bchart takes over from ECharts, zrender and d3</a>. This site ships Apache ECharts (<a href="echarts-LICENSE.txt">license</a>, <a href="echarts-NOTICE.txt">notice</a>), zrender (<a href="zrender-LICENSE.txt">license</a>), and the OpenMono and Anton typefaces (<a href="fonts/OpenMono-OFL.txt">OFL</a>, <a href="fonts/anton-OFL.txt">OFL</a>).</p>
+<p class="big" aria-hidden="true">Bchart</p>
+</footer>
 <script src="echarts.min.js"></script>
 <script src="bchart.min.js"></script>
 <script src="cases.js"></script>
-<script src="race.js"></script>
+<script src="home.js"></script>
 </body>
 </html>
