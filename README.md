@@ -73,6 +73,26 @@ Milliseconds from `setOption` to the finished picture, for a new chart and for n
 | Treemap, 4,000 nodes | 216 | 98 | 189 | 116 |
 | Pie, 100 slices | 25 | 22 | 21 | 20 |
 
+**Against TanStack Charts.** [TanStack Charts](https://tanstack.com/charts) 1.6.1 has an API of its own, so only the cases with a plain counterpart are compared. Same data, same machine, one run of `npm run bench`; it draws on its Canvas renderer (the default is SVG) without animation.
+
+| | First: ECharts | TanStack | Bchart | Update: ECharts | TanStack | Bchart |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Line, 1,000 points | 19 | 27 | 19 | 17 | 20 | 16 |
+| Line, 100,000 | 95 | 305 | 28 | 104 | 255 | 33 |
+| Line, 1,000,000 | 105 | 3,465 | 32 | 79 | 2,865 | 31 |
+| 20 lines of 10,000 | 183 | 496 | 54 | 180 | 490 | 54 |
+| Bars, 1,000 | 31 | 30 | 24 | 27 | 23 | 23 |
+| Bars, 10,000 | 118 | 79 | 39 | 110 | 66 | 30 |
+| Bars, 100,000 | 825 | 623 | 45 | 902 | 524 | 35 |
+| Scatter, 1,000 points | 33 | 34 | 25 | 24 | 24 | 19 |
+| Scatter, 10,000 | 416 | 76 | 19 | 406 | 70 | 17 |
+| Scatter, 100,000 | 129 | 591 | 22 | 121 | 510 | 22 |
+| Scatter, 1,000,000 | 1,270 | 7,413 | 60 | 1,214 | 7,358 | 58 |
+| Heatmap, 100 × 100 | 401 | 76 | 31 | 390 | 66 | 25 |
+| Heatmap, 500 × 400 | – | 967 | 130 | – | 868 | 108 |
+
+TanStack Charts gets every row here; its documentation advises aggregating large data first, which this does not measure. Its bars are given as `y1: 0, y2`: with `y` alone, `barY` stacks them, which takes about 40 s for 10,000 bars. Its heatmap cells have ten colours instead of a continuous scale.
+
 ECharts draws many long series in portions, so that the page can react in between; Bchart draws them in one go. The longest time without a reaction was still shorter with Bchart, or about the same, in all but three cases of the benchmark: 20,000 lines on parallel axes (156 against 52 ms), points added to a million others (63 against 40 ms) and routes (54 against 41 ms).
 
 Steps such as zooming and moving are as fast or faster, too: 14 instead of 30 ms for zooming a line of 100,000 points, 55 instead of 130 ms for moving a map of 3,000 regions. ECharts is ahead where the pointer moves over many separate elements, because it draws what is highlighted on a layer of its own: 1.9 against 4.2 ms per move on that map, 2.0 against 13.3 ms on calendars of eight years. (These were measured separately and are not part of `npm run bench`.)

@@ -54,6 +54,22 @@ cd bchart && npm install && npm run build</pre><button class="copy" type="button
 <tr data-group="shapes"><td>Treemap, 4,000 nodes</td><td>216</td><td class="win">98</td><td>189</td><td class="win">116</td></tr>
 <tr data-group="shapes"><td>Pie, 100 slices</td><td>25</td><td class="win">22</td><td>21</td><td class="win">20</td></tr>
 </tbody></table></div></details>
+<details><summary>against TanStack Charts too</summary><div class="table"><table><thead><tr><th>chart</th><th>first: ECharts</th><th>TanStack</th><th>Bchart</th><th>update: ECharts</th><th>TanStack</th><th>Bchart</th></tr></thead><tbody>
+<tr><td>Line, 1,000 points</td><td class="win">19</td><td>27</td><td class="win">19</td><td>17</td><td>20</td><td class="win">16</td></tr>
+<tr><td>Line, 100,000</td><td>95</td><td>305</td><td class="win">28</td><td>104</td><td>255</td><td class="win">33</td></tr>
+<tr><td>Line, 1,000,000</td><td>105</td><td>3,465</td><td class="win">32</td><td>79</td><td>2,865</td><td class="win">31</td></tr>
+<tr><td>20 lines of 10,000</td><td>183</td><td>496</td><td class="win">54</td><td>180</td><td>490</td><td class="win">54</td></tr>
+<tr><td>Bars, 1,000</td><td>31</td><td>30</td><td class="win">24</td><td>27</td><td class="win">23</td><td class="win">23</td></tr>
+<tr><td>Bars, 10,000</td><td>118</td><td>79</td><td class="win">39</td><td>110</td><td>66</td><td class="win">30</td></tr>
+<tr><td>Bars, 100,000</td><td>825</td><td>623</td><td class="win">45</td><td>902</td><td>524</td><td class="win">35</td></tr>
+<tr><td>Scatter, 1,000 points</td><td>33</td><td>34</td><td class="win">25</td><td>24</td><td>24</td><td class="win">19</td></tr>
+<tr><td>Scatter, 10,000</td><td>416</td><td>76</td><td class="win">19</td><td>406</td><td>70</td><td class="win">17</td></tr>
+<tr><td>Scatter, 100,000</td><td>129</td><td>591</td><td class="win">22</td><td>121</td><td>510</td><td class="win">22</td></tr>
+<tr><td>Scatter, 1,000,000</td><td>1,270</td><td>7,413</td><td class="win">60</td><td>1,214</td><td>7,358</td><td class="win">58</td></tr>
+<tr><td>Heatmap, 100 × 100</td><td>401</td><td>76</td><td class="win">31</td><td>390</td><td>66</td><td class="win">25</td></tr>
+<tr><td>Heatmap, 500 × 400</td><td>–</td><td>967</td><td class="win">130</td><td>–</td><td>868</td><td class="win">108</td></tr>
+</tbody></table></div>
+<p class="soft"><a href="https://tanstack.com/charts">TanStack Charts</a> 1.6.1 has an API of its own, so only the cases with a plain counterpart are compared: same data and machine, one separate run. it draws on its Canvas renderer (the default is SVG) without animation and gets every row; its documentation advises aggregating large data first, which this does not measure. its bars are given as <code>y1: 0, y2</code>: with <code>y</code> alone, 10,000 bars take about 40 s. its heatmap cells have ten colours instead of a continuous scale.</p></details>
 </div>
 </section>
 
