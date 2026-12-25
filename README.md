@@ -1,6 +1,6 @@
 # Bchart
 
-A charting library that runs [Apache ECharts](https://echarts.apache.org) options unchanged and stays fast when there is a lot of data.
+A stupidly fast charting library, compatible with the [Apache ECharts](https://echarts.apache.org) API.
 
 **[Website: live comparison with ECharts, documentation and examples](https://ruxgex.github.io/bchart/)**
 
