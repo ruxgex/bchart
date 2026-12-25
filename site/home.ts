@@ -2,7 +2,7 @@
 import { highlight, tabs, theme } from './common.ts';
 import { EXAMPLES, runner } from './gallery.ts';
 
-declare const echarts: any, bchart: any, CASES: Record<string, (round: number) => any>;
+declare const echarts: any, bchart: any, CASES: Record<string, (round: number, count?: number) => any>;
 const $ = (id: string) => document.getElementById(id)!;
 echarts.registerTheme('blood', theme);
 bchart.registerTheme('blood', theme);
@@ -83,6 +83,8 @@ tabs($('speed-tabs'), bars);
 bars('bars');
 
 // The race.
+// Ten million points are only here: in the benchmark, ECharts would run into the time limit.
+const RACES: typeof CASES = { ...CASES, 'scatter 10M': round => CASES['scatter 1M'](round, 1e7) };
 let chosen = 'scatter 1M';
 const button = $('run') as HTMLButtonElement, status = $('status');
 tabs($('case'), value => chosen = value);
@@ -100,7 +102,9 @@ async function race() {
   try {
     for (const lane of lanes) {
       status.textContent = `drawing with ${lane.name === 'bchart' ? 'Bchart' : 'ECharts'}…`;
-      const option = { color: [lane.color], ...CASES[chosen](0) };
+      // Shows the status before the data is made, which takes a second for ten million points.
+      await new Promise(resolve => setTimeout(resolve, 40));
+      const option = { color: [lane.color], ...RACES[chosen](0) };
       await new Promise(resolve => setTimeout(resolve, 80));
       const ms = await time(lane.lib.init(lane.plot, 'blood'), lane.plot, option);
       lane.result.dataset.ms = String(ms);

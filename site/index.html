@@ -21,6 +21,7 @@
 <div class="command"><pre id="install">git clone https://github.com/ruxgex/bchart.git
 cd bchart && npm install && npm run build</pre><button class="copy" type="button" data-copy="install">copy</button></div>
 <p class="soft"><span class="red">not on npm yet.</span> tested in Chrome 159 and Node 22 only.</p>
+<p class="soft"><span class="red">100% vibecoded. use it at your own risk.</span> not made for production, and neither is Blood, the language of its core. just a fun experiment to try if you have very data-intensive applications.</p>
 <p class="links" style="align-items:center"><a href="docs.html">read the docs ↗</a><a href="examples.html">examples ↗</a><a class="go" href="#race">race ECharts ↓</a></p>
 </div>
 <figure class="galaxy"><div id="galaxy" role="img" aria-label="A spiral galaxy made of a million points, drawn by Bchart"></div><figcaption id="galaxy-time">drawing 1,000,000 points…</figcaption></figure>
@@ -59,7 +60,7 @@ cd bchart && npm install && npm run build</pre><button class="copy" type="button
 <section class="band" id="race">
 <div class="rail"><h2>Don't believe it</h2><p>run the same option through both libraries, here, on your machine.</p><p>one run each, one after the other. the page does not react while a library draws.</p></div>
 <div class="body">
-<div class="tabs" id="case" role="group" aria-label="Chart to race"><button type="button" data-value="scatter 1M" aria-pressed="true">1M scatter</button><button type="button" data-value="bar 100k" aria-pressed="false">100k bars</button><button type="button" data-value="candlestick 200k" aria-pressed="false">200k candles</button><button type="button" data-value="line 1M" aria-pressed="false">1M line</button><button type="button" data-value="scatter 10k" aria-pressed="false">10k scatter</button><button type="button" data-value="coloured scatter 100k" aria-pressed="false">coloured (ECharts: ~15 s)</button></div>
+<div class="tabs" id="case" role="group" aria-label="Chart to race"><button type="button" data-value="scatter 1M" aria-pressed="true">1M scatter</button><button type="button" data-value="scatter 10M" aria-pressed="false">10M scatter (ECharts: ~20 s)</button><button type="button" data-value="bar 100k" aria-pressed="false">100k bars</button><button type="button" data-value="candlestick 200k" aria-pressed="false">200k candles</button><button type="button" data-value="line 1M" aria-pressed="false">1M line</button><button type="button" data-value="scatter 10k" aria-pressed="false">10k scatter</button><button type="button" data-value="coloured scatter 100k" aria-pressed="false">coloured (ECharts: ~15 s)</button></div>
 <button id="run" type="button" class="go">run both</button> <span id="status" class="soft" role="status"></span>
 <div class="race">
 <div class="lane"><h3>ECharts 6.1 <span class="time" id="time-echarts">–</span></h3><div class="plot" id="plot-echarts"></div></div>

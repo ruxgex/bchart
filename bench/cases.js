@@ -36,7 +36,7 @@
     'scatter 1k': i => ({ ...still, ...xy, series: [{ type: 'scatter', data: pairs(cloud(1000, i)) }] }),
     'scatter 10k': i => ({ ...still, ...xy, series: [{ type: 'scatter', symbolSize: 5, data: pairs(cloud(1e4, i)) }] }),
     'scatter 100k': i => ({ ...still, ...xy, series: [{ type: 'scatter', symbolSize: 3, large: true, data: cloud(1e5, i) }] }),
-    'scatter 1M': i => ({ ...still, ...xy, series: [{ type: 'scatter', symbolSize: 2, large: true, data: cloud(1e6, i), itemStyle: { opacity: 0.4 } }] }),
+    'scatter 1M': (i, count = 1e6) => ({ ...still, ...xy, series: [{ type: 'scatter', symbolSize: 2, large: true, data: cloud(count, i), itemStyle: { opacity: 0.4 } }] }),
     'coloured scatter 10k': i => ({ ...still, ...xy, visualMap: { min: -30, max: 30, dimension: 1 }, series: [{ type: 'scatter', symbolSize: 5, data: pairs(cloud(1e4, i)) }] }),
     'coloured scatter 100k': i => ({ ...still, ...xy, visualMap: { min: -30, max: 30, dimension: 1 }, series: [{ type: 'scatter', symbolSize: 4, dimensions: ['x', 'y'], data: cloud(1e5, i) }] }),
     'bubbles 10k': i => { const next = random(i + 9); return { ...still, ...xy, visualMap: { min: 0, max: 1, dimension: 2, inRange: { symbolSize: [4, 30] } }, series: [{ type: 'scatter', itemStyle: { opacity: 0.5 }, data: pairs(cloud(1e4, i)).map(row => [...row, next()]) }] }; },
