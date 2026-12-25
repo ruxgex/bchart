@@ -2,6 +2,9 @@
 
 A stupidly fast charting library, compatible with the [Apache ECharts](https://echarts.apache.org) API.
 
+> [!WARNING]
+> **This project is 100% vibecoded. Use it at your own risk.** It is not made for production use, and neither is Blood, the language its core is written in. It is just a fun experiment to try if you have very data-intensive applications.
+
 **[Website: live comparison with ECharts, documentation and examples](https://ruxgex.github.io/bchart/)**
 
 - **The API you know.** Options, events, actions, themes, datasets, custom series and server-side rendering work as in ECharts 6.1. All 23 chart types and all components are built in.
