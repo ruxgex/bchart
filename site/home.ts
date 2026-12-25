@@ -90,7 +90,8 @@ async function race() {
   const choices = Array.from($('case').querySelectorAll('button'));
   button.disabled = true;
   choices.forEach(choice => choice.disabled = true);
-  const lanes = [['echarts', echarts, '#a2a2a2'], ['bchart', bchart, '#ff4258']].map(([name, lib, color]: any) => ({ name, lib, color, plot: $(`plot-${name}`), result: $(`time-${name}`) }));
+  // Bchart goes first: waiting for ECharts to finish made it look like the slower one.
+  const lanes = [['bchart', bchart, '#ff4258'], ['echarts', echarts, '#a2a2a2']].map(([name, lib, color]: any) => ({ name, lib, color, plot: $(`plot-${name}`), result: $(`time-${name}`) }));
   for (const lane of lanes) {
     lane.lib.getInstanceByDom(lane.plot)?.dispose();
     lane.result.textContent = '–';
